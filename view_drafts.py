@@ -46,6 +46,23 @@ def sync_remote_db(url: str) -> tuple[bool, str]:
         return False, f"Could not sync remote database (using local copy if present): {exc}"
 
 
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_latest_run_status(repo: str) -> dict | None:
+    """Fetch the latest GitHub Actions workflow run status for the repo."""
+    try:
+        resp = requests.get(
+            f"https://api.github.com/repos/{repo}/actions/runs?per_page=1",
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "job-agent-dashboard"},
+            timeout=8,
+        )
+        if resp.status_code != 200:
+            return None
+        runs = resp.json().get("workflow_runs", [])
+        return runs[0] if runs else None
+    except Exception:
+        return None
+
+
 header_col, action_col = st.columns([4, 1])
 with header_col:
     st.title("🤖 AI Job Agent Dashboard")
@@ -54,6 +71,7 @@ with action_col:
     st.write("")
     if st.button("🔄 Sync Latest DB", use_container_width=True):
         sync_remote_db.clear()
+        fetch_latest_run_status.clear()
         st.rerun()
 
 if not DB.exists():
@@ -64,6 +82,26 @@ if synced:
     st.caption(f"✅ {sync_msg}")
 else:
     st.warning(sync_msg)
+
+latest_run = fetch_latest_run_status(GITHUB_REPO)
+if latest_run:
+    run_status = latest_run.get("status")
+    conclusion = latest_run.get("conclusion")
+    run_url = latest_run.get("html_url", "")
+    updated_at = latest_run.get("updated_at", "")
+    event = latest_run.get("event", "")
+    if run_status in ("in_progress", "queued", "requested", "waiting"):
+        st.info(
+            f"🟡 **Agent is currently {run_status.replace('_', ' ')}** (triggered via `{event}`) — [View Live Logs]({run_url})"
+        )
+    elif conclusion == "success":
+        st.caption(
+            f"🟢 Last GitHub Actions run **succeeded** (`{updated_at}`, via `{event}`) — [View Run]({run_url})"
+        )
+    else:
+        st.warning(
+            f"🟠 Last GitHub Actions run finished with `{conclusion or run_status}` (`{updated_at}`) — [View Run]({run_url})"
+        )
 
 try:
     con = get_db()
