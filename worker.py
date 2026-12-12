@@ -3,7 +3,43 @@ import answer
 import discover
 import score
 from db import get_db, update_status
-from job_utils import is_relevant_title
+from job_utils import FOREIGN_ONSITE_RE, INDIA_OR_GLOBAL_LOC_RE, is_eligible_location, is_relevant_title
+
+
+def cleanup_ineligible():
+    """Reject existing queue items that are US/UK/EU-only, non-tech, or CAPTCHA-only Lever links."""
+    con = get_db()
+    rows = con.execute(
+        "SELECT job_id, title, url, description FROM applications WHERE status IN ('DISCOVERED', 'ERROR', 'SCORED', 'AWAITING_APPROVAL')"
+    ).fetchall()
+    removed = 0
+    for r in rows:
+        title = r["title"] or ""
+        url = r["url"] or ""
+        desc = r["description"] or ""
+        loc_hint = ""
+        if desc.startswith("[Location: ") and "]" in desc:
+            loc_hint = desc[len("[Location: "):desc.index("]")]
+
+        reason = ""
+        if "jobs.lever.co" in url.lower():
+            reason = "Skipped Lever board (gated by hCaptcha)."
+        elif not is_relevant_title(title):
+            reason = "Excluded by updated title eligibility rules."
+        elif loc_hint and not is_eligible_location(loc_hint, title=title):
+            reason = f"Excluded by location filter ({loc_hint})."
+        elif FOREIGN_ONSITE_RE.search(title) and not INDIA_OR_GLOBAL_LOC_RE.search(title):
+            reason = "Excluded US/UK/EU-specific role title."
+
+        if reason:
+            con.execute(
+                "UPDATE applications SET status='REJECTED', score=10, rationale=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+                (reason, r["job_id"]),
+            )
+            removed += 1
+    if removed:
+        con.commit()
+        print(f"🧹 Cleaned {removed} ineligible/CAPTCHA/non-India jobs from queue.")
 
 
 def auto_approve():
@@ -38,6 +74,7 @@ def run_application_engine():
 if __name__ == "__main__":
     print("🔄 Starting cycle...")
     discover.discover()
+    cleanup_ineligible()
     score.score_pending()
     answer.draft_for_scored()
     auto_approve()

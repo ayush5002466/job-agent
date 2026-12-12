@@ -241,8 +241,10 @@ async def solve_remaining_dropdowns(page, job: dict, profile: dict):
 
             meta = await cb.evaluate(
                 """(el) => {
-                    const container = el.closest('[class*="field"], [class*="question"], .select, div[class*="container"]')?.parentElement || el.parentElement;
-                    const labelEl = container ? container.querySelector('label') : null;
+                    const field = el.closest('[class*="field"], [class*="question"], .select-shell')
+                        || el.closest('div[class*="container"]')?.parentElement
+                        || el.parentElement;
+                    const labelEl = field ? (field.querySelector('label') || field.previousElementSibling) : null;
                     const labelText = (labelEl ? labelEl.innerText : (el.getAttribute('aria-label') || '')).trim();
                     const control = el.closest('[class*="control"]');
                     const hasValue = control && !control.innerText.includes('Select...');
@@ -299,6 +301,128 @@ async def solve_remaining_dropdowns(page, job: dict, profile: dict):
                 await page.keyboard.press("Escape")
             except Exception:
                 pass
+
+
+async def fill_radios_and_yesno(page, job: dict, profile: dict):
+    """Fill unanswered radio groups and Ashby Yes/No button pairs."""
+    groups = page.locator("fieldset, [role='radiogroup'], [class*='ashby-application-form-field-entry']")
+    total = await groups.count()
+    for i in range(total):
+        grp = groups.nth(i)
+        try:
+            if not await grp.is_visible():
+                continue
+            radios = grp.locator("input[type='radio']")
+            r_count = await radios.count()
+            if r_count > 0:
+                any_checked = False
+                opts = []
+                for j in range(r_count):
+                    r = radios.nth(j)
+                    if await r.is_checked():
+                        any_checked = True
+                        break
+                    lbl = await r.evaluate(
+                        "(el) => (el.closest('label')?.innerText || el.value || '').trim()"
+                    )
+                    if lbl:
+                        opts.append((j, lbl))
+                if any_checked or not opts:
+                    continue
+                q_label = await grp.evaluate(
+                    "(el) => (el.querySelector('legend, label')?.innerText || '').trim()"
+                )
+                if not q_label or any(k in q_label.lower() for k in EEO_SKIP_KEYWORDS):
+                    continue
+                choice = _ask_groq_option(q_label, [o[1] for o in opts], job, profile)
+                for idx, lbl in opts:
+                    if lbl == choice or choice.lower() in lbl.lower():
+                        await radios.nth(idx).check(timeout=2000)
+                        print(f"  ✅ Selected radio '{lbl}' for '{q_label[:40]}'")
+                        break
+                continue
+
+            # Ashby Yes/No toggle button pairs
+            yn_btns = grp.locator("button[type='button']")
+            if await yn_btns.count() == 2:
+                b0 = (await yn_btns.nth(0).inner_text()).strip()
+                b1 = (await yn_btns.nth(1).inner_text()).strip()
+                if {b0.lower(), b1.lower()} == {"yes", "no"}:
+                    already = await grp.evaluate(
+                        """(el) => Array.from(el.querySelectorAll('button')).some(
+                            b => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('data-selected') === 'true'
+                        )"""
+                    )
+                    if already:
+                        continue
+                    q_label = await grp.evaluate(
+                        "(el) => (el.querySelector('label')?.innerText || '').trim()"
+                    )
+                    if not q_label or any(k in q_label.lower() for k in EEO_SKIP_KEYWORDS):
+                        continue
+                    choice = _ask_groq_option(q_label, [b0, b1], job, profile)
+                    target_idx = 0 if choice.lower() == b0.lower() else 1
+                    await yn_btns.nth(target_idx).click(timeout=2000)
+                    print(f"  ✅ Clicked '{choice}' for '{q_label[:40]}'")
+        except Exception:
+            pass
+
+
+async def fill_remaining_text_inputs(page, job: dict, profile: dict):
+    """Fill remaining visible empty required text/url/number inputs (e.g. LinkedIn, University, Grad Year)."""
+    inputs = page.locator("input")
+    total = await inputs.count()
+    for i in range(total):
+        inp = inputs.nth(i)
+        try:
+            if not await inp.is_visible():
+                continue
+            itype = (await inp.get_attribute("type") or "text").lower()
+            if itype not in ("text", "url", "number", "tel"):
+                continue
+            if await inp.get_attribute("role") == "combobox":
+                continue
+            if (await inp.input_value()).strip():
+                continue
+
+            meta = await inp.evaluate(
+                """(el) => {
+                    const field = el.closest('[class*="field"], [class*="question"], [class*="entry"]') || el.parentElement;
+                    const lbl = field ? field.querySelector('label') : null;
+                    const text = (lbl ? lbl.innerText : (el.getAttribute('aria-label') || el.placeholder || '')).trim();
+                    const required = el.required || el.getAttribute('aria-required') === 'true' || text.includes('*');
+                    return { text, required };
+                }"""
+            )
+            q_text = meta.get("text", "")
+            q_lower = q_text.lower()
+            if not q_text or not meta.get("required"):
+                continue
+            if any(k in q_lower for k in ("name", "email", "phone", "location", "country", "preferred", "pronoun")):
+                continue
+
+            if "linkedin" in q_lower:
+                val = (profile.get("links") or {}).get("portfolio", "https://github.com/ayush5002466")
+            elif "github" in q_lower:
+                val = (profile.get("links") or {}).get("github", "https://github.com/ayush5002466")
+            elif "website" in q_lower or "portfolio" in q_lower:
+                val = (profile.get("links") or {}).get("portfolio", "https://github.com/ayush5002466")
+            elif "school" in q_lower or "university" in q_lower or "college" in q_lower:
+                val = "PSIT, AKTU"
+            elif "graduat" in q_lower or "year" in q_lower:
+                val = "May 2028" if "month" in q_lower else "2028"
+            elif "notice" in q_lower:
+                val = "Immediate"
+            elif "city" in q_lower:
+                val = "Kanpur, India"
+            else:
+                val = _ask_groq_text(q_text, job, profile)
+
+            if val:
+                await inp.fill(val, timeout=2000)
+                print(f"  ✅ Filled required input '{q_text[:40]}'")
+        except Exception:
+            pass
 
 
 async def fill_required_checkboxes(page):
@@ -502,6 +626,8 @@ async def submit_one(job):
                 await fill_education_if_present(page)
 
             await solve_remaining_dropdowns(page, job_dict, profile)
+            await fill_radios_and_yesno(page, job_dict, profile)
+            await fill_remaining_text_inputs(page, job_dict, profile)
             await fill_required_checkboxes(page)
             await fill_all_textareas(page, job_dict, profile, answers)
 

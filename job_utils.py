@@ -53,6 +53,30 @@ EARLY_CAREER_RE = re.compile(
     re.IGNORECASE,
 )
 
+INDIA_OR_GLOBAL_LOC_RE = re.compile(
+    r"\b("
+    r"india|bengaluru|bangalore|hyderabad|pune|gurugram|gurgaon|noida|"
+    r"delhi|ncr|mumbai|chennai|kanpur|kolkata|ahmedabad|jaipur|"
+    r"worldwide|anywhere|global|apac"
+    r")\b",
+    re.IGNORECASE,
+)
+
+FOREIGN_ONSITE_RE = re.compile(
+    r"\b("
+    r"san\s+francisco|new\s+york|nyc|seattle|austin|boston|chicago|"
+    r"los\s+angeles|palo\s+alto|mountain\s+view|menlo\s+park|foster\s+city|"
+    r"sunnyvale|san\s+jose|washington|d\.c\.|united\s+states|usa|u\.s\.|"
+    r"remote\s*[-–/(]\s*us\b|us\s+remote|us-only|united\s+kingdom|\buk\b|"
+    r"london|lisbon|portugal|berlin|germany|munich|paris|france|dublin|"
+    r"ireland|europe|\beu\b|emea|canada|toronto|vancouver|montreal|"
+    r"latam|brazil|mexico|argentina|colombia|singapore|tokyo|japan|"
+    r"sydney|melbourne|australia|us\s+government|uk\s+government|"
+    r"public\s+sector|defense"
+    r")\b",
+    re.IGNORECASE,
+)
+
 # RemoteOK injects base64 IP canary tokens like "#RMjAuMTEwLjE2Ni4yMzk=" or "RMjAu..."
 CANARY_RE = re.compile(r"#?R[A-Za-z0-9+/]{12,}={0,2}")
 
@@ -110,6 +134,21 @@ def is_early_career(title: str) -> bool:
     """Return True if a relevant title explicitly targets interns, new grads, or juniors."""
     t = fix_mojibake(title or "")
     return is_relevant_title(t) and bool(EARLY_CAREER_RE.search(t))
+
+
+def is_eligible_location(location: str, title: str = "", is_remote: bool = False) -> bool:
+    """Keep India and worldwide-remote roles; exclude explicitly US/UK/EU/other-country-only postings."""
+    combined = fix_mojibake(f"{location or ''} {title or ''}").strip()
+    if not combined:
+        return bool(is_remote)
+    if INDIA_OR_GLOBAL_LOC_RE.search(combined):
+        return True
+    if FOREIGN_ONSITE_RE.search(combined):
+        return False
+    # Accept generic "Remote" or remote flags when no foreign country/city restriction is listed.
+    if is_remote or re.search(r"\bremote\b", combined, re.IGNORECASE):
+        return True
+    return False
 
 
 def chat_json_with_fallback(

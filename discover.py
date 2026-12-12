@@ -1,38 +1,47 @@
 import html
 import requests
 from db import get_db
-from job_utils import clean_description, fix_mojibake, is_relevant_title
+from job_utils import (
+    clean_description,
+    fix_mojibake,
+    is_eligible_location,
+    is_relevant_title,
+)
 
 GREENHOUSE_BOARDS = [
-    ("scaleai", "Scale AI"),
-    ("stripe", "Stripe"),
-    ("discord", "Discord"),
-    ("figma", "Figma"),
+    # India & global engineering hubs
+    ("groww", "Groww"),
+    ("druva", "Druva"),
+    ("rubrik", "Rubrik"),
+    ("razorpay", "Razorpay"),
+    ("browserstack", "BrowserStack"),
+    ("postman", "Postman"),
+    ("canonical", "Canonical"),
+    ("elastic", "Elastic"),
+    ("mongodb", "MongoDB"),
+    ("datadog", "Datadog"),
+    ("twilio", "Twilio"),
+    ("gitlab", "GitLab"),
+    ("dropbox", "Dropbox"),
+    ("coinbase", "Coinbase"),
+    ("airbnb", "Airbnb"),
     ("cloudflare", "Cloudflare"),
     ("databricks", "Databricks"),
-    ("airbnb", "Airbnb"),
-    ("dropbox", "Dropbox"),
-    ("gitlab", "GitLab"),
-    ("reddit", "Reddit"),
-    ("netlify", "Netlify"),
-    ("airtable", "Airtable"),
-    ("notion", "Notion"),
-    ("coinbase", "Coinbase"),
     ("duolingo", "Duolingo"),
-    ("robinhood", "Robinhood"),
     ("gusto", "Gusto"),
-    ("brex", "Brex"),
     ("plaid", "Plaid"),
     ("cockroachlabs", "Cockroach Labs"),
     ("grafanalabs", "Grafana Labs"),
-    ("postman", "Postman"),
-    ("razorpay", "Razorpay"),
-    ("browserstack", "BrowserStack"),
+    ("netlify", "Netlify"),
+    ("reddit", "Reddit"),
 ]
 
 ASHBY_BOARDS = [
+    ("notion", "Notion"),
+    ("coder", "Coder"),
+    ("render", "Render"),
+    ("neon", "Neon"),
     ("linear", "Linear"),
-    ("openai", "OpenAI"),
     ("ramp", "Ramp"),
     ("replit", "Replit"),
     ("perplexity", "Perplexity"),
@@ -50,31 +59,44 @@ ASHBY_BOARDS = [
     ("incident", "incident.io"),
     ("vapi", "Vapi"),
     ("sierra", "Sierra"),
-]
-
-LEVER_BOARDS = [
-    ("palantir", "Palantir"),
-    ("zoox", "Zoox"),
+    ("openai", "OpenAI"),
 ]
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 
-def _insert_job(con, job_id: str, company: str, title: str, url: str, description: str) -> int:
+def _insert_job(
+    con,
+    job_id: str,
+    company: str,
+    title: str,
+    url: str,
+    description: str,
+    location: str = "",
+    is_remote: bool = False,
+) -> int:
     title = fix_mojibake(title or "").strip()
     company = fix_mojibake(company or "Unknown").strip()
+    location = fix_mojibake(location or "").strip()
     if not title or not url or not is_relevant_title(title):
         return 0
+    if not is_eligible_location(location, title=title, is_remote=is_remote):
+        return 0
+
+    cleaned_desc = clean_description(description or "")
+    if location:
+        cleaned_desc = f"[Location: {location}] {cleaned_desc}"[:3000]
+
     cur = con.execute(
         """INSERT OR IGNORE INTO applications (job_id, company, title, url, description, status)
            VALUES (?, ?, ?, ?, ?, 'DISCOVERED')""",
-        (job_id, company, title, url, clean_description(description or "")),
+        (job_id, company, title, url, cleaned_desc),
     )
     return cur.rowcount
 
 
 def discover_greenhouse(con) -> int:
-    """Fetch matching jobs from public Greenhouse JSON boards."""
+    """Fetch matching India/remote jobs from public Greenhouse JSON boards."""
     new = 0
     for token, company in GREENHOUSE_BOARDS:
         api_url = f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
@@ -83,6 +105,7 @@ def discover_greenhouse(con) -> int:
             if r.status_code != 200:
                 continue
             for j in r.json().get("jobs", []):
+                loc_name = (j.get("location") or {}).get("name", "")
                 raw_desc = html.unescape(j.get("content", "") or "")
                 new += _insert_job(
                     con,
@@ -91,6 +114,7 @@ def discover_greenhouse(con) -> int:
                     j.get("title", ""),
                     j.get("absolute_url", ""),
                     raw_desc,
+                    location=loc_name,
                 )
         except Exception as e:
             print(f"Greenhouse ({token}) skipped: {e}")
@@ -98,7 +122,7 @@ def discover_greenhouse(con) -> int:
 
 
 def discover_ashby(con) -> int:
-    """Fetch matching jobs from public Ashby job board APIs."""
+    """Fetch matching India/remote jobs from public Ashby job board APIs."""
     new = 0
     for token, company in ASHBY_BOARDS:
         api_url = f"https://api.ashbyhq.com/posting-api/job-board/{token}"
@@ -109,6 +133,8 @@ def discover_ashby(con) -> int:
             for j in r.json().get("jobs", []):
                 url = j.get("applyUrl") or j.get("jobUrl") or ""
                 desc = j.get("descriptionPlain") or j.get("descriptionHtml") or ""
+                loc = str(j.get("location") or "")
+                is_remote = bool(j.get("isRemote"))
                 new += _insert_job(
                     con,
                     f"ashby_{token}_{j.get('id')}",
@@ -116,39 +142,16 @@ def discover_ashby(con) -> int:
                     j.get("title", ""),
                     url,
                     desc,
+                    location=loc,
+                    is_remote=is_remote,
                 )
         except Exception as e:
             print(f"Ashby ({token}) skipped: {e}")
     return new
 
 
-def discover_lever(con) -> int:
-    """Fetch matching jobs from public Lever posting APIs."""
-    new = 0
-    for token, company in LEVER_BOARDS:
-        api_url = f"https://api.lever.co/v0/postings/{token}?mode=json"
-        try:
-            r = requests.get(api_url, timeout=10)
-            if r.status_code != 200:
-                continue
-            for j in r.json():
-                url = j.get("applyUrl") or j.get("hostedUrl") or ""
-                desc = j.get("descriptionPlain") or j.get("description") or ""
-                new += _insert_job(
-                    con,
-                    f"lever_{token}_{j.get('id')}",
-                    company,
-                    j.get("text", ""),
-                    url,
-                    desc,
-                )
-        except Exception as e:
-            print(f"Lever ({token}) skipped: {e}")
-    return new
-
-
 def discover_remotive(con) -> int:
-    """Fetch matching software-dev jobs from Remotive's public JSON API."""
+    """Fetch matching worldwide/India software-dev jobs from Remotive."""
     new = 0
     try:
         r = requests.get(
@@ -157,7 +160,6 @@ def discover_remotive(con) -> int:
             timeout=15,
         )
         if r.status_code != 200:
-            print(f"Remotive API returned status: {r.status_code}")
             return 0
         for j in r.json().get("jobs", []):
             new += _insert_job(
@@ -167,6 +169,8 @@ def discover_remotive(con) -> int:
                 j.get("title", ""),
                 j.get("url", ""),
                 j.get("description", ""),
+                location=j.get("candidate_required_location", "Remote"),
+                is_remote=True,
             )
     except Exception as e:
         print(f"Failed to fetch Remotive: {e}")
@@ -174,12 +178,11 @@ def discover_remotive(con) -> int:
 
 
 def discover_arbeitnow(con) -> int:
-    """Fetch matching jobs from Arbeitnow's public JSON API."""
+    """Fetch matching remote/India jobs from Arbeitnow."""
     new = 0
     try:
         r = requests.get("https://www.arbeitnow.com/api/job-board-api", headers=HEADERS, timeout=15)
         if r.status_code != 200:
-            print(f"Arbeitnow API returned status: {r.status_code}")
             return 0
         for j in r.json().get("data", []):
             desc = html.unescape(j.get("description", "") or "")
@@ -190,6 +193,8 @@ def discover_arbeitnow(con) -> int:
                 j.get("title", ""),
                 j.get("url", ""),
                 desc,
+                location=j.get("location", ""),
+                is_remote=bool(j.get("remote")),
             )
     except Exception as e:
         print(f"Failed to fetch Arbeitnow: {e}")
@@ -197,17 +202,18 @@ def discover_arbeitnow(con) -> int:
 
 
 def discover_himalayas(con) -> int:
-    """Fetch matching jobs from Himalayas' public JSON API."""
+    """Fetch matching worldwide/India jobs from Himalayas."""
     new = 0
     try:
         r = requests.get("https://himalayas.app/jobs/api?limit=50", headers=HEADERS, timeout=15)
         if r.status_code != 200:
-            print(f"Himalayas API returned status: {r.status_code}")
             return 0
         for j in r.json().get("jobs", []):
             guid = str(j.get("guid") or j.get("applicationLink") or "").rstrip("/").split("/")[-1]
             if not guid:
                 continue
+            locs = j.get("locationRestrictions") or []
+            loc_str = ", ".join(locs) if locs else "Worldwide Remote"
             new += _insert_job(
                 con,
                 f"himalayas_{guid}",
@@ -215,6 +221,8 @@ def discover_himalayas(con) -> int:
                 j.get("title", ""),
                 j.get("applicationLink", ""),
                 j.get("description", ""),
+                location=loc_str,
+                is_remote=True,
             )
     except Exception as e:
         print(f"Failed to fetch Himalayas: {e}")
@@ -222,12 +230,11 @@ def discover_himalayas(con) -> int:
 
 
 def discover_remoteok(con) -> int:
-    """Fetch matching jobs from RemoteOK's public JSON API."""
+    """Fetch matching worldwide/India jobs from RemoteOK."""
     new = 0
     try:
         r = requests.get("https://remoteok.com/api", headers=HEADERS, timeout=15)
         if r.status_code != 200:
-            print(f"RemoteOK API returned status: {r.status_code}")
             return 0
         for j in r.json():
             if not isinstance(j, dict) or "position" not in j:
@@ -239,6 +246,8 @@ def discover_remoteok(con) -> int:
                 j.get("position", ""),
                 j.get("apply_url") or j.get("url") or "",
                 j.get("description", ""),
+                location=j.get("location", "Remote"),
+                is_remote=True,
             )
     except Exception as e:
         print(f"Failed to fetch RemoteOK: {e}")
@@ -246,12 +255,11 @@ def discover_remoteok(con) -> int:
 
 
 def discover():
-    print("Discovering jobs from Greenhouse, Ashby, Lever, Remotive, Arbeitnow, Himalayas, and RemoteOK...")
+    print("Discovering India & remote-worldwide jobs (Greenhouse, Ashby, Remotive, Arbeitnow, Himalayas, RemoteOK)...")
     con = get_db()
     counts = {
         "Greenhouse": discover_greenhouse(con),
         "Ashby": discover_ashby(con),
-        "Lever": discover_lever(con),
         "Remotive": discover_remotive(con),
         "Arbeitnow": discover_arbeitnow(con),
         "Himalayas": discover_himalayas(con),

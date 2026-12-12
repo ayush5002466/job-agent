@@ -9,6 +9,7 @@ from job_utils import (
     chat_json_with_fallback,
     clean_description,
     is_early_career,
+    is_eligible_location,
     is_relevant_title,
     load_profile,
 )
@@ -71,6 +72,21 @@ def score_pending():
                 print(f" -> Rejected by title filter: {title} @ {company}")
                 continue
 
+            raw_desc = j["description"] or ""
+            loc_hint = ""
+            if raw_desc.startswith("[Location: ") and "]" in raw_desc:
+                loc_hint = raw_desc[len("[Location: "):raw_desc.index("]")]
+            if loc_hint and not is_eligible_location(loc_hint, title=title):
+                update_status(
+                    con,
+                    j["job_id"],
+                    "REJECTED",
+                    score=10,
+                    rationale=f"Filtered out by location eligibility ({loc_hint}).",
+                )
+                print(f" -> Rejected by location ({loc_hint}): {title} @ {company}")
+                continue
+
             if is_early_career(title):
                 print(f"⭐ PRIORITY: {title} @ {company} — auto-scoring 85")
                 update_status(
@@ -92,9 +108,9 @@ COMPANY: {company}
 JOB DESCRIPTION: {description}
 
 STRICT SCORING RULES:
-- Candidate is a 3rd-year B.Tech CSE student (graduating 2028) seeking backend/software internships or entry-level Java/Python/Spring Boot roles.
-- Score 0-30 (REJECTED) if the description requires 3+ years of full-time experience, senior/staff/principal/lead level, PhD, US Security Clearance, or is non-backend/non-engineering.
-- Score 50-85 if it is an internship, new-grad, junior, or entry-level software/backend/Java/Python/API/cloud role.
+- Candidate is a 3rd-year B.Tech CSE student (graduating 2028) based in India seeking backend/software internships or entry-level Java/Python/Spring Boot roles in India or Remote-Worldwide.
+- Score 0-30 (REJECTED) if the description requires 3+ years of full-time experience, senior/staff/principal/lead level, PhD, US Security Clearance, or restricts hiring strictly to US/EU/UK residents only.
+- Score 50-85 if it is an internship, new-grad, junior, or entry-level software/backend/Java/Python/API/cloud role open to India or worldwide remote.
 - Be realistic and base the 1-sentence rationale strictly on the actual title and description.
 
 Return JSON only: {{"score": int, "rationale": "1 sentence"}}"""
