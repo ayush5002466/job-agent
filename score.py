@@ -21,6 +21,7 @@ STACK_KEYWORDS = (
     "spring",
     "sql",
     "postgres",
+    "sqlite",
     "docker",
     "rest",
     "api",
@@ -29,6 +30,8 @@ STACK_KEYWORDS = (
     "kubernetes",
     "ci/cd",
     "git",
+    "llm",
+    "playwright",
 )
 
 

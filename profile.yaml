@@ -14,8 +14,12 @@ skills:
   - Spring Data JPA
   - REST APIs
   - PostgreSQL 17
+  - SQLite
   - JUnit
   - Swagger/OpenAPI
+  - LLM Integration (Groq, Llama 3)
+  - Playwright
+  - BeautifulSoup
   - Docker
   - Docker Compose
   - GitHub Actions
@@ -25,9 +29,9 @@ projects:
   - name: Task Manager REST API
     stack: "Java 21, Spring Boot, Spring Data JPA, PostgreSQL 17, Docker Compose, Swagger/OpenAPI, JUnit"
     summary: "Built a Spring Boot CRUD REST API with centralized global exception handling, Docker Compose setup, OpenAPI docs, and 6 JUnit tests."
-  - name: Opportunity Network OS
-    stack: "Python, REST APIs, JSON, Unit Testing, GitHub Actions"
-    summary: "Built a Python job-discovery and eligibility-screening engine pulling public Greenhouse JSON listings with 47 unit tests and CI."
+  - name: Autonomous AI Job Application Agent
+    stack: "Python, SQLite, Groq (LLM), GitHub Actions, BeautifulSoup, Playwright"
+    summary: "Architected a 24/7 serverless job-hunting pipeline on GitHub Actions with Playwright automation, Groq/Llama 3 scoring, SQLite state persistence, and IMAP OTP extraction."
 achievements:
   - "EY National Case Challenge – Round 2 (1,000+ competing teams)"
   - "EY Techathon – Round 1"

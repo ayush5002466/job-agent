@@ -126,7 +126,7 @@ JOB: {job['title']} @ {job['company']}
 QUESTION: {question}
 
 RULES:
-- Only use facts in CANDIDATE FACTS (3rd-year B.Tech CSE student at PSIT AKTU 2024-2028, Kanpur India, Java 21, Spring Boot, PostgreSQL 17, Docker, Python, Task Manager REST API, Opportunity Network OS).
+- Only use facts in CANDIDATE FACTS (3rd-year B.Tech CSE student at PSIT AKTU 2024-2028, Kanpur India, Java 21, Spring Boot, PostgreSQL 17, SQLite, Docker, Python, Playwright, Groq/Llama 3, Task Manager REST API, Autonomous AI Job Application Agent).
 - Never invent years of full-time experience.
 
 Return JSON only: {{"answer": "your answer"}}"""

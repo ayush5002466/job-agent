@@ -26,8 +26,8 @@ def _fallback_cover_letter(title: str, company: str, desc: str) -> str:
         f"I am Ayush Saraswat, a third-year B.Tech CSE (AI) student at PSIT, AKTU (graduating 2028) "
         f"from Kanpur, India, excited to apply for the {title} role at {company}. My projects focus on {focus}, "
         f"including a Dockerized Task Manager REST API built with Java 21, Spring Boot, Spring Data JPA, "
-        f"PostgreSQL 17, Swagger/OpenAPI, and JUnit, as well as Opportunity Network OS in Python with 47 unit tests "
-        f"and GitHub Actions CI. I look forward to contributing to {company}'s engineering team."
+        f"PostgreSQL 17, Swagger/OpenAPI, and JUnit, as well as an Autonomous AI Job Application Agent "
+        f"using Python, SQLite, Groq/Llama 3, Playwright, and GitHub Actions CI. I look forward to contributing to {company}'s engineering team."
     )
 
 
