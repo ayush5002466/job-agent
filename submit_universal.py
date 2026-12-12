@@ -19,8 +19,46 @@ EEO_SKIP_KEYWORDS = (
     "veteran",
     "disability",
     "pronoun",
-    "country",
 )
+
+
+def _should_skip_question(q_lower: str) -> bool:
+    if any(k in q_lower for k in EEO_SKIP_KEYWORDS):
+        return True
+    cleaned = q_lower.replace("*", "").strip()
+    return cleaned == "country"
+
+
+def _deterministic_option(question: str, options: list[str]) -> str:
+    """Fast 0-token matching for common ATS dropdown/radio questions."""
+    if not options:
+        return ""
+    q = question.lower()
+
+    def pick(*targets: str) -> str:
+        for t in targets:
+            for opt in options:
+                if t in opt.lower():
+                    return opt
+        return ""
+
+    if "country" in q and ("reside" in q or "located" in q or "live" in q or "residence" in q):
+        return pick("india")
+    if ("eligible to work" in q or "authorized to work" in q or "right to work" in q or "permission to work" in q):
+        return pick("yes") if "india" in q else pick("no")
+    if "sponsorship" in q:
+        return pick("no") if "india" in q else pick("yes")
+    if any(k in q for k in ("worked for", "worked at", "previously employed", "ever worked", "bound by any")):
+        return pick("no")
+    if any(k in q for k in ("currently enrolled", "return to the program", "availability", "confirm")):
+        return pick("yes")
+    if "graduat" in q:
+        return pick("2028", "spring 2028", "may 2028")
+    if "hear about" in q or "connect with us" in q or "source" in q:
+        return pick("job board", "company website", "website", "linkedin", "other")
+    if "area of interest" in q or "type of engineering" in q:
+        return pick("backend", "infrastructure", "platform", "distributed", "open")
+    return ""
 
 
 def _get_groq_client():
@@ -29,7 +67,10 @@ def _get_groq_client():
 
 
 def _ask_groq_option(question: str, options: list[str], job: dict, profile: dict) -> str:
-    """Pick the most accurate dropdown option using Groq and candidate profile."""
+    """Pick the most accurate dropdown option deterministically first, then Groq."""
+    direct = _deterministic_option(question, options)
+    if direct:
+        return direct
     client = _get_groq_client()
     if not client or not options:
         return options[0] if options else ""
@@ -256,7 +297,7 @@ async def solve_remaining_dropdowns(page, job: dict, profile: dict):
                 continue
 
             q_lower = q_label.lower()
-            if any(k in q_lower for k in EEO_SKIP_KEYWORDS):
+            if _should_skip_question(q_lower):
                 continue
             if any(k in q_lower for k in ("location", "school", "degree", "discipline", "start date", "end date")):
                 continue
@@ -332,7 +373,7 @@ async def fill_radios_and_yesno(page, job: dict, profile: dict):
                 q_label = await grp.evaluate(
                     "(el) => (el.querySelector('legend, label')?.innerText || '').trim()"
                 )
-                if not q_label or any(k in q_label.lower() for k in EEO_SKIP_KEYWORDS):
+                if not q_label or _should_skip_question(q_label.lower()):
                     continue
                 choice = _ask_groq_option(q_label, [o[1] for o in opts], job, profile)
                 for idx, lbl in opts:
@@ -358,7 +399,7 @@ async def fill_radios_and_yesno(page, job: dict, profile: dict):
                     q_label = await grp.evaluate(
                         "(el) => (el.querySelector('label')?.innerText || '').trim()"
                     )
-                    if not q_label or any(k in q_label.lower() for k in EEO_SKIP_KEYWORDS):
+                    if not q_label or _should_skip_question(q_label.lower()):
                         continue
                     choice = _ask_groq_option(q_label, [b0, b1], job, profile)
                     target_idx = 0 if choice.lower() == b0.lower() else 1
@@ -411,6 +452,8 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
                 val = "PSIT, AKTU"
             elif "graduat" in q_lower or "year" in q_lower:
                 val = "May 2028" if "month" in q_lower else "2028"
+            elif "available" in q_lower or "start" in q_lower:
+                val = "May 2027"
             elif "notice" in q_lower:
                 val = "Immediate"
             elif "city" in q_lower:
@@ -746,7 +789,7 @@ async def main():
             continue
         seen_companies.add(company_key)
         batch.append(row)
-        if len(batch) >= 10:
+        if len(batch) >= 15:
             break
 
     for job in batch:

@@ -72,7 +72,9 @@ FOREIGN_ONSITE_RE = re.compile(
     r"ireland|europe|\beu\b|emea|canada|toronto|vancouver|montreal|"
     r"latam|brazil|mexico|argentina|colombia|singapore|tokyo|japan|"
     r"sydney|melbourne|australia|us\s+government|uk\s+government|"
-    r"public\s+sector|defense"
+    r"public\s+sector|defense|aarhus|denmark|amsterdam|netherlands|"
+    r"belgrade|serbia|stockholm|sweden|zurich|switzerland|warsaw|"
+    r"poland|prague|czech|taipei|seoul|korea|hong\s+kong"
     r")\b",
     re.IGNORECASE,
 )
@@ -156,14 +158,15 @@ def chat_json_with_fallback(
     prompt: str,
     models: tuple[str, ...] = (
         "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
         "llama-3.3-70b-versatile",
         "meta-llama/llama-4-scout-17b-16e-instruct",
-        "qwen/qwen3-32b",
     ),
 ) -> dict:
-    """Call Groq JSON completion across fallback models, raising the last error if all fail."""
+    """Call Groq JSON completion across fallback models, prioritizing 429 over 404 on failure."""
     import json
     import time
+    rate_limit_err = None
     last_err = None
     for model in models:
         try:
@@ -176,9 +179,11 @@ def chat_json_with_fallback(
         except Exception as err:
             last_err = err
             err_lower = str(err).lower()
-            if any(k in err_lower for k in ("429", "rate_limit", "404", "does not exist", "not_found", "decommissioned")):
-                if "429" in err_lower or "rate_limit" in err_lower:
-                    time.sleep(2)
+            if "429" in err_lower or "rate_limit" in err_lower:
+                rate_limit_err = err
+                time.sleep(1.5)
+                continue
+            if any(k in err_lower for k in ("404", "does not exist", "not_found", "decommissioned")):
                 continue
             raise
-    raise last_err
+    raise (rate_limit_err or last_err)

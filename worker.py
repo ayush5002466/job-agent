@@ -64,9 +64,9 @@ def run_application_engine():
         "SELECT COUNT(*) FROM applications WHERE status='AWAITING_APPROVAL'"
     ).fetchone()[0]
     if pending_count:
-        print(f"\n🚀 Processing up to 10 of {pending_count} AWAITING_APPROVAL jobs...")
+        print(f"\n🚀 Processing up to 15 of {pending_count} AWAITING_APPROVAL jobs...")
         try:
-            subprocess.run(["python3", "submit_universal.py"], timeout=900)
+            subprocess.run(["python3", "submit_universal.py"], timeout=1100)
         except Exception as e:
             print(f"Subprocess error: {e}")
 
