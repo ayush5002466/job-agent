@@ -37,6 +37,7 @@ EXCLUDED_TITLE_RE = re.compile(
     r"m&a|praktikum|events|interpreter|translator|nurse|clinical|medical|"
     r"content|writer|copywriter|documentation|designer|ux|ui|frontend|front-end|"
     r"react|vue|angular|ios|android|mobile|embedded|firmware|"
+    r"hardware|mechanical|electrical|robotics|mechatronics|civil|manufacturing|"
     r"dynamics\s*365|salesforce|support|developer\s+relations|devrel|"
     r"developer\s+advocate|product\s+manager|solution\s+specialist|"
     r"latam|brazil|germany|gemany|sweden|high\s+school|phd"
@@ -109,3 +110,23 @@ def is_early_career(title: str) -> bool:
     """Return True if a relevant title explicitly targets interns, new grads, or juniors."""
     t = fix_mojibake(title or "")
     return is_relevant_title(t) and bool(EARLY_CAREER_RE.search(t))
+
+
+def chat_json_with_fallback(client, prompt: str, models: tuple[str, ...] = ("llama-3.1-8b-instant", "openai/gpt-oss-20b")) -> dict:
+    """Call Groq JSON completion across fallback models, raising the last error if all fail."""
+    import json
+    last_err = None
+    for model in models:
+        try:
+            resp = client.chat.completions.create(
+                messages=[{"role": "user", "content": prompt}],
+                model=model,
+                response_format={"type": "json_object"},
+            )
+            return json.loads(resp.choices[0].message.content)
+        except Exception as err:
+            last_err = err
+            if "429" in str(err) or "rate_limit" in str(err).lower():
+                continue
+            raise
+    raise last_err

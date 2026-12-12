@@ -3,7 +3,7 @@ import os
 import time
 from groq import Groq
 from db import get_db, update_status
-from job_utils import CANARY_RE, clean_description, fix_mojibake, load_profile
+from job_utils import CANARY_RE, chat_json_with_fallback, clean_description, fix_mojibake, load_profile
 
 
 def _get_client():
@@ -24,7 +24,7 @@ def draft_for_scored():
         company = fix_mojibake(j["company"] or "")
         try:
             print(f"Drafting answers for {title} @ {company}...")
-            desc = clean_description(j["description"] or "", max_chars=2000)
+            desc = clean_description(j["description"] or "", max_chars=1200)
 
             prompt = f"""Write a concise, genuine cover letter paragraph (75-100 words) in English, first person ("I").
 
@@ -43,13 +43,7 @@ STRICT RULES:
 
 Return JSON only: {{"cover_letter": "your text here"}}"""
 
-            chat_completion = client.chat.completions.create(
-                messages=[{"role": "user", "content": prompt}],
-                model="openai/gpt-oss-20b",
-                response_format={"type": "json_object"},
-            )
-
-            data = json.loads(chat_completion.choices[0].message.content)
+            data = chat_json_with_fallback(client, prompt)
             letter = CANARY_RE.sub("", data.get("cover_letter", "")).strip()
             if not letter:
                 letter = (
@@ -66,7 +60,11 @@ Return JSON only: {{"cover_letter": "your text here"}}"""
             print(f" -> Successfully drafted for {company}")
 
         except Exception as e:
-            print(f" -> Error drafting for {title}: {e}")
+            err_str = str(e)
+            print(f" -> Error drafting for {title}: {err_str}")
+            if "429" in err_str or "rate_limit" in err_str.lower():
+                print(" -> Groq rate limit reached; pausing drafting until next cycle.")
+                break
 
         time.sleep(2)
 

@@ -86,21 +86,23 @@ else:
 latest_run = fetch_latest_run_status(GITHUB_REPO)
 if latest_run:
     run_status = latest_run.get("status")
+    run_number = latest_run.get("run_number", "")
     conclusion = latest_run.get("conclusion")
     run_url = latest_run.get("html_url", "")
     updated_at = latest_run.get("updated_at", "")
     event = latest_run.get("event", "")
+    run_label = f"Run #{run_number}" if run_number else "Agent run"
     if run_status in ("in_progress", "queued", "requested", "waiting"):
         st.info(
-            f"🟡 **Agent is currently {run_status.replace('_', ' ')}** (triggered via `{event}`) — [View Live Logs]({run_url})"
+            f"🟡 **{run_label} is currently {run_status.replace('_', ' ')}** (triggered via `{event}`) — [View Live Logs]({run_url})"
         )
     elif conclusion == "success":
         st.caption(
-            f"🟢 Last GitHub Actions run **succeeded** (`{updated_at}`, via `{event}`) — [View Run]({run_url})"
+            f"🟢 Latest **{run_label}** succeeded (`{updated_at}`, via `{event}`) — [View Run]({run_url})"
         )
     else:
         st.warning(
-            f"🟠 Last GitHub Actions run finished with `{conclusion or run_status}` (`{updated_at}`) — [View Run]({run_url})"
+            f"🟠 Latest **{run_label}** finished with `{conclusion or run_status}` (`{updated_at}`) — [View Run]({run_url})"
         )
 
 try:

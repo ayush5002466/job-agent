@@ -5,7 +5,13 @@ import requests
 from bs4 import BeautifulSoup
 from groq import Groq
 from db import get_db, update_status
-from job_utils import clean_description, is_early_career, is_relevant_title, load_profile
+from job_utils import (
+    chat_json_with_fallback,
+    clean_description,
+    is_early_career,
+    is_relevant_title,
+    load_profile,
+)
 
 def _get_client():
     return Groq(api_key=os.getenv("GROQ_API_KEY"))
@@ -44,7 +50,7 @@ def score_pending():
                THEN 0 ELSE 1
            END,
            id ASC
-           LIMIT 50"""
+           LIMIT 25"""
     ).fetchall()
     print(f"Found {len(jobs)} jobs to score.")
 
@@ -74,7 +80,7 @@ def score_pending():
                 )
                 continue
 
-            description = _fetch_description(j)
+            description = _fetch_description(j)[:1000]
             print(f"Scoring {title} @ {company}...")
 
             prompt = f"""Score this job 0-100 for fit for this candidate.
@@ -91,12 +97,7 @@ STRICT SCORING RULES:
 
 Return JSON only: {{"score": int, "rationale": "1 sentence"}}"""
 
-            chat_completion = _get_client().chat.completions.create(
-                messages=[{"role": "user", "content": prompt}],
-                model="openai/gpt-oss-20b",
-                response_format={"type": "json_object"},
-            )
-            data = json.loads(chat_completion.choices[0].message.content)
+            data = chat_json_with_fallback(_get_client(), prompt)
             score_val = int(data.get("score", 0))
             rationale = str(data.get("rationale", "")).strip()[:400]
             new_status = "SCORED" if score_val >= 40 else "REJECTED"
@@ -104,8 +105,12 @@ Return JSON only: {{"score": int, "rationale": "1 sentence"}}"""
             print(f" -> Score: {score_val} ({new_status})")
 
         except Exception as e:
-            print(f" -> Error processing {title}: {e}")
-            update_status(con, j["job_id"], "ERROR", score=0, rationale=f"Error: {str(e)[:200]}")
+            err_str = str(e)
+            print(f" -> Error processing {title}: {err_str}")
+            if "429" in err_str or "rate_limit" in err_str.lower():
+                print(" -> Groq rate limit reached; pausing scoring until next cycle.")
+                break
+            update_status(con, j["job_id"], "ERROR", score=0, rationale=f"Error: {err_str[:200]}")
 
         time.sleep(2)
 

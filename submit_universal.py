@@ -7,7 +7,7 @@ from urllib.parse import urljoin
 from groq import Groq
 from playwright.async_api import async_playwright
 from db import get_db, update_status
-from job_utils import load_profile
+from job_utils import chat_json_with_fallback, load_profile
 from otp_reader import get_otp
 
 EEO_SKIP_KEYWORDS = (
@@ -56,12 +56,7 @@ HONESTY & ACCURACY RULES:
 Return JSON only: {{"choice": "exact option string"}}"""
 
     try:
-        resp = client.chat.completions.create(
-            messages=[{"role": "user", "content": prompt}],
-            model="openai/gpt-oss-20b",
-            response_format={"type": "json_object"},
-        )
-        choice = json.loads(resp.choices[0].message.content).get("choice", "")
+        choice = chat_json_with_fallback(client, prompt).get("choice", "")
         if choice in options:
             return choice
         for opt in options:
@@ -96,12 +91,7 @@ RULES:
 Return JSON only: {{"answer": "your answer"}}"""
 
     try:
-        resp = client.chat.completions.create(
-            messages=[{"role": "user", "content": prompt}],
-            model="openai/gpt-oss-20b",
-            response_format={"type": "json_object"},
-        )
-        ans = json.loads(resp.choices[0].message.content).get("answer", "").strip()
+        ans = chat_json_with_fallback(client, prompt).get("answer", "").strip()
         if ans:
             return ans
     except Exception as e:
@@ -552,6 +542,17 @@ async def submit_one(job):
                         attempt=attempt,
                         screenshot_path=f"{shot_path}_submitted.png",
                     )
+                elif await page.locator("iframe[src*='hcaptcha'], iframe[title*='hCaptcha'], iframe[src*='recaptcha']").count() > 0:
+                    print("  🛑 CAPTCHA challenge detected; marking NEEDS_MANUAL_CAPTCHA.")
+                    await page.screenshot(path=f"{shot_path}_captcha.png", full_page=True)
+                    update_status(
+                        con,
+                        job["job_id"],
+                        "NEEDS_MANUAL_CAPTCHA",
+                        attempt=attempt,
+                        screenshot_path=f"{shot_path}_captcha.png",
+                        rationale="CAPTCHA challenge shown; open URL in your browser to submit manually.",
+                    )
                 else:
                     validation_errors = await page.locator("[class*='error'], [role='alert']").all_inner_texts()
                     err_summary = "; ".join(t.strip() for t in validation_errors if t.strip())[:300]
@@ -588,8 +589,10 @@ async def main():
         """SELECT * FROM applications
            WHERE status='AWAITING_APPROVAL'
            ORDER BY CASE
-               WHEN url LIKE '%greenhouse.io%' OR url LIKE '%jobs.lever.co%' OR url LIKE '%jobs.ashbyhq.com%' THEN 0
-               ELSE 1
+               WHEN url LIKE '%jobs.ashbyhq.com%' THEN 0
+               WHEN url LIKE '%greenhouse.io%' THEN 1
+               WHEN url LIKE '%jobs.lever.co%' THEN 2
+               ELSE 3
            END, attempt ASC, score DESC, id ASC
            LIMIT 40"""
     ).fetchall()
