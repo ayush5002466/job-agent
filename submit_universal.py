@@ -3,22 +3,132 @@ import datetime
 import json
 import os
 from pathlib import Path
+from urllib.parse import urljoin
+from groq import Groq
 from playwright.async_api import async_playwright
 from db import get_db, update_status
 from job_utils import load_profile
 from otp_reader import get_otp
 
+EEO_SKIP_KEYWORDS = (
+    "gender",
+    "hispanic",
+    "latino",
+    "race",
+    "ethnicity",
+    "veteran",
+    "disability",
+    "pronoun",
+    "country",
+)
+
+
+def _get_groq_client():
+    api_key = os.getenv("GROQ_API_KEY")
+    return Groq(api_key=api_key) if api_key else None
+
+
+def _ask_groq_option(question: str, options: list[str], job: dict, profile: dict) -> str:
+    """Pick the most accurate dropdown option using Groq and candidate profile."""
+    client = _get_groq_client()
+    if not client or not options:
+        return options[0] if options else ""
+
+    prompt = f"""Pick the single best option from OPTIONS to answer this job application dropdown question honestly.
+
+CANDIDATE PROFILE:
+{json.dumps(profile, ensure_ascii=False)}
+
+JOB: {job['title']} @ {job['company']}
+QUESTION: {question}
+OPTIONS: {json.dumps(options, ensure_ascii=False)}
+
+HONESTY & ACCURACY RULES:
+- Candidate is a 3rd-year B.Tech CSE student at PSIT, AKTU (graduating May 2028) living in Kanpur, India.
+- Degree: Bachelor's Degree; Discipline: Computer Science.
+- For availability/summer internship 2027 questions: candidate is available for Summer 2027 (May-July) and currently enrolled returning to school.
+- For work authorization in US/UK/EU/Portugal/non-India countries: answer No (and Yes to requiring visa/immigration sponsorship). For India: answer Yes.
+- For "worked at <company> before?": answer No.
+- For "how did you hear about this job?": prefer "Job Board", "Website", "LinkedIn", or "Other".
+- For engineering area/interest preferences: prefer Backend, Infrastructure, Platform, Distributed Systems, or Open.
+- Return ONLY the exact string of one item from OPTIONS.
+
+Return JSON only: {{"choice": "exact option string"}}"""
+
+    try:
+        resp = client.chat.completions.create(
+            messages=[{"role": "user", "content": prompt}],
+            model="openai/gpt-oss-20b",
+            response_format={"type": "json_object"},
+        )
+        choice = json.loads(resp.choices[0].message.content).get("choice", "")
+        if choice in options:
+            return choice
+        for opt in options:
+            if choice.lower() in opt.lower() or opt.lower() in choice.lower():
+                return opt
+    except Exception as e:
+        print(f"  ⚠️ Groq dropdown pick error: {e}")
+    return options[0]
+
+
+def _ask_groq_text(question: str, job: dict, profile: dict) -> str:
+    """Draft a short genuine answer for an extra required text/textarea question."""
+    client = _get_groq_client()
+    if not client:
+        return (
+            f"I am Ayush Saraswat, a third-year B.Tech CSE student experienced in Java 21, "
+            f"Spring Boot, PostgreSQL, Docker, and Python, excited to contribute to {job['company']}."
+        )
+
+    prompt = f"""Answer this job application question concisely (3-4 sentences, English, first person).
+
+CANDIDATE FACTS (USE ONLY THESE FACTS):
+{json.dumps(profile, ensure_ascii=False)}
+
+JOB: {job['title']} @ {job['company']}
+QUESTION: {question}
+
+RULES:
+- Only use facts in CANDIDATE FACTS (3rd-year B.Tech CSE student at PSIT AKTU 2024-2028, Kanpur India, Java 21, Spring Boot, PostgreSQL 17, Docker, Python, Task Manager REST API, Opportunity Network OS).
+- Never invent years of full-time experience.
+
+Return JSON only: {{"answer": "your answer"}}"""
+
+    try:
+        resp = client.chat.completions.create(
+            messages=[{"role": "user", "content": prompt}],
+            model="openai/gpt-oss-20b",
+            response_format={"type": "json_object"},
+        )
+        ans = json.loads(resp.choices[0].message.content).get("answer", "").strip()
+        if ans:
+            return ans
+    except Exception as e:
+        print(f"  ⚠️ Groq text answer error: {e}")
+    return (
+        f"I am Ayush Saraswat, a third-year B.Tech CSE student at PSIT, AKTU building Java 21, "
+        f"Spring Boot, PostgreSQL, and Python projects, and I am eager to apply those backend skills at {job['company']}."
+    )
+
 
 async def safe_fill(page, label: str, text: str) -> bool:
-    try:
-        await page.get_by_label(label, exact=False).first.fill(text, timeout=2500)
-        print(f"  ✅ Filled '{label}'")
-        return True
-    except Exception:
+    if not text:
         return False
+    try:
+        loc = page.get_by_label(label, exact=False).first
+        if await loc.count() > 0:
+            await loc.fill(text, timeout=2500)
+            print(f"  ✅ Filled '{label}'")
+            return True
+    except Exception:
+        pass
+    return False
 
 
 async def safe_fill_selector(page, selector: str, text: str, label: str) -> bool:
+    if not text:
+        return False
     try:
         loc = page.locator(selector).first
         if await loc.count() > 0:
@@ -30,23 +140,237 @@ async def safe_fill_selector(page, selector: str, text: str, label: str) -> bool
     return False
 
 
-async def force_dropdown(page, question_part: str, option_text: str):
+async def fill_location(page):
+    """Fill Greenhouse/ATS Location autocomplete reliably."""
+    for label in ("Location (City)", "Location"):
+        try:
+            loc = page.get_by_label(label, exact=False).first
+            if await loc.count() == 0:
+                continue
+            await loc.scroll_into_view_if_needed()
+            await loc.click(timeout=3000)
+            await loc.fill("")
+            await loc.press_sequentially("Kanpur", delay=70)
+            await page.wait_for_timeout(2000)
+
+            opt = page.locator(
+                ".pac-item, div[role='option'], [id*='react-select'][id*='option']"
+            ).first
+            if await opt.count() > 0:
+                await opt.click(timeout=3000)
+            else:
+                await loc.press("ArrowDown")
+                await page.wait_for_timeout(300)
+                await loc.press("Enter")
+
+            await page.wait_for_timeout(400)
+            val = await loc.input_value()
+            if val.strip():
+                print(f"  ✅ Location selected: {val}")
+                return True
+        except Exception:
+            pass
+    print("  ⚠️ Location autocomplete could not be verified.")
+    return False
+
+
+async def select_react_option(page, input_locator, query_text: str, exact_choice: str = "") -> bool:
+    """Open a React-Select combobox, inspect options, and pick exact_choice or first match."""
     try:
-        q_element = page.get_by_text(question_part, exact=False).first
-        parent = q_element.locator(
-            "xpath=ancestor::div[contains(@class, 'application-question') or contains(@class, 'field')]"
-        ).first
-        if await parent.count() == 0:
-            parent = q_element.locator("xpath=..").first
-        dropdown = parent.locator("div[role='combobox'], input[role='combobox']").first
-        await dropdown.click(timeout=4000)
-        await page.wait_for_timeout(600)
-        await page.keyboard.type(option_text, delay=80)
+        await input_locator.scroll_into_view_if_needed()
+        control = input_locator.locator("xpath=ancestor::div[contains(@class,'control') or contains(@class,'select')][1]")
+        if await control.count() > 0:
+            await control.click(timeout=3000)
+        else:
+            await input_locator.click(timeout=3000)
         await page.wait_for_timeout(400)
-        await page.keyboard.press("Enter")
-        print(f"  ✅ Selected '{option_text}' for '{question_part[:25]}...'")
+
+        if query_text:
+            await input_locator.fill(query_text)
+            await page.wait_for_timeout(500)
+
+        options_loc = page.locator("div[role='option'], [id*='react-select'][id*='option']")
+        count = await options_loc.count()
+        if count == 0:
+            await page.keyboard.press("Escape")
+            return False
+
+        if exact_choice:
+            for idx in range(min(count, 40)):
+                txt = (await options_loc.nth(idx).inner_text()).strip()
+                if txt == exact_choice or exact_choice.lower() in txt.lower():
+                    await options_loc.nth(idx).click(timeout=3000)
+                    return True
+
+        await options_loc.first.click(timeout=3000)
+        return True
     except Exception:
-        pass
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        return False
+
+
+async def fill_education_if_present(page):
+    """Fill Greenhouse Education section when present."""
+    edu_fields = [
+        ("School", "Pranveer Singh Institute of Technology", "Pranveer Singh"),
+        ("Degree", "Bachelor", "Bachelor"),
+        ("Discipline", "Computer Science", "Computer Science"),
+        ("End date month", "May", "May"),
+    ]
+    for label, query, fallback_choice in edu_fields:
+        try:
+            inp = page.get_by_label(label, exact=False).first
+            if await inp.count() == 0:
+                continue
+            role = await inp.get_attribute("role")
+            if role == "combobox":
+                ok = await select_react_option(page, inp, query, fallback_choice)
+                if not ok and label == "School":
+                    await select_react_option(page, inp, "Other", "Other")
+                print(f"  ✅ Education '{label}' handled")
+        except Exception:
+            pass
+
+    await safe_fill(page, "Start date year", "2024")
+    await safe_fill(page, "End date year", "2028")
+
+
+async def solve_remaining_dropdowns(page, job: dict, profile: dict):
+    """Inspect remaining unanswered required/custom React-Select dropdowns and pick options via Groq."""
+    comboboxes = page.locator("input[role='combobox']")
+    total = await comboboxes.count()
+
+    for i in range(total):
+        cb = comboboxes.nth(i)
+        try:
+            if not await cb.is_visible():
+                continue
+
+            meta = await cb.evaluate(
+                """(el) => {
+                    const container = el.closest('[class*="field"], [class*="question"], .select, div[class*="container"]')?.parentElement || el.parentElement;
+                    const labelEl = container ? container.querySelector('label') : null;
+                    const labelText = (labelEl ? labelEl.innerText : (el.getAttribute('aria-label') || '')).trim();
+                    const control = el.closest('[class*="control"]');
+                    const hasValue = control && !control.innerText.includes('Select...');
+                    return { labelText, hasValue: Boolean(hasValue) };
+                }"""
+            )
+            q_label = meta.get("labelText", "")
+            if not q_label or meta.get("hasValue"):
+                continue
+
+            q_lower = q_label.lower()
+            if any(k in q_lower for k in EEO_SKIP_KEYWORDS):
+                continue
+            if any(k in q_lower for k in ("location", "school", "degree", "discipline", "start date", "end date")):
+                continue
+
+            await cb.scroll_into_view_if_needed()
+            control = cb.locator("xpath=ancestor::div[contains(@class,'control')][1]")
+            if await control.count() > 0:
+                await control.click(timeout=3000)
+            else:
+                await cb.click(timeout=3000)
+            await page.wait_for_timeout(450)
+
+            options_loc = page.locator("div[role='option'], [id*='react-select'][id*='option']")
+            opt_count = await options_loc.count()
+            if opt_count == 0:
+                await page.keyboard.press("Escape")
+                continue
+
+            options = []
+            for j in range(min(opt_count, 25)):
+                txt = (await options_loc.nth(j).inner_text()).strip()
+                if txt:
+                    options.append(txt)
+
+            if not options:
+                await page.keyboard.press("Escape")
+                continue
+
+            choice = _ask_groq_option(q_label, options, job, profile)
+            clicked = False
+            for j in range(min(opt_count, 25)):
+                txt = (await options_loc.nth(j).inner_text()).strip()
+                if txt == choice:
+                    await options_loc.nth(j).click(timeout=3000)
+                    clicked = True
+                    print(f"  ✅ Selected '{choice}' for '{q_label[:45]}'")
+                    break
+            if not clicked:
+                await options_loc.first.click(timeout=3000)
+        except Exception:
+            try:
+                await page.keyboard.press("Escape")
+            except Exception:
+                pass
+
+
+async def fill_required_checkboxes(page):
+    """Check required privacy/consent checkboxes and Summer internship term checkboxes."""
+    boxes = page.locator("input[type='checkbox']")
+    total = await boxes.count()
+    for i in range(total):
+        box = boxes.nth(i)
+        try:
+            if not await box.is_visible() or await box.is_checked():
+                continue
+            meta = await box.evaluate(
+                """(el) => {
+                    const label = el.closest('label') ? el.closest('label').innerText : '';
+                    const group = el.closest('fieldset, [class*="field"], [class*="question"]');
+                    const groupText = group ? group.innerText : label;
+                    return { label: label.trim(), groupText: groupText.trim() };
+                }"""
+            )
+            label_lower = meta["label"].lower()
+            group_lower = meta["groupText"].lower()
+
+            if any(k in label_lower or k in group_lower for k in ("acknowledge", "confirm", "privacy", "consent", "agree")):
+                await box.check(timeout=2000)
+                print(f"  ✅ Checked '{meta['label'][:40]}'")
+            elif "term" in group_lower and "summer" in label_lower:
+                await box.check(timeout=2000)
+                print(f"  ✅ Checked term '{meta['label'][:40]}'")
+        except Exception:
+            pass
+
+
+async def fill_all_textareas(page, job: dict, profile: dict, answers: list):
+    """Fill every visible empty textarea with pre-drafted answer or tailored Groq response."""
+    textareas = page.locator("textarea")
+    count = await textareas.count()
+    for i in range(count):
+        ta = textareas.nth(i)
+        try:
+            if not await ta.is_visible():
+                continue
+            existing = (await ta.input_value()).strip()
+            if existing:
+                continue
+
+            q_label = await ta.evaluate(
+                """(el) => {
+                    const container = el.closest('[class*="field"], [class*="question"], div');
+                    const lbl = container ? container.querySelector('label') : null;
+                    return (lbl ? lbl.innerText : (el.getAttribute('aria-label') || '')).trim();
+                }"""
+            )
+            if i == 0 and answers and ("cover" in q_label.lower() or "additional" in q_label.lower() or not q_label):
+                text = answers[0].get("answer", "")
+            else:
+                text = _ask_groq_text(q_label or "Why are you interested in this role?", job, profile)
+
+            if text:
+                await ta.fill(text, timeout=3000)
+                print(f"  ✅ Filled textarea '{(q_label or 'Question')[:40]}'")
+        except Exception:
+            pass
 
 
 async def _follow_outbound_apply(page, url: str):
@@ -65,7 +389,6 @@ async def _follow_outbound_apply(page, url: str):
             href = await apply_link.get_attribute("href")
             if href and not href.startswith("#"):
                 if href.startswith("/"):
-                    from urllib.parse import urljoin
                     href = urljoin(url, href)
                 print(f"  ↪️ Following outbound apply link: {href}")
                 await page.goto(href, timeout=60000, wait_until="domcontentloaded")
@@ -94,6 +417,7 @@ async def submit_one(job):
     shot_path = f"screenshots/{job['job_id']}_{ts}"
     resume_file = "Ayush_Saraswat_resume.pdf"
     answers = json.loads(job["draft_answers"] or "[]")
+    job_dict = {"title": job["title"], "company": job["company"], "url": job["url"]}
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
@@ -145,30 +469,17 @@ async def submit_one(job):
                 await safe_fill(page, "Phone", phone)
                 await safe_fill(page, "GitHub", github_url)
                 await safe_fill(page, "Portfolio", portfolio_url)
+                await safe_fill(page, "Website", portfolio_url)
             else:
                 await safe_fill(page, "First Name", first_name)
                 await safe_fill(page, "Last Name", last_name)
                 await safe_fill(page, "Email", email)
                 await safe_fill(page, "Phone", phone)
-                await safe_fill(page, "GitHub", github_url)
-                await safe_fill(page, "Portfolio", portfolio_url)
+                await safe_fill(page, "Github", github_url)
+                await safe_fill(page, "Website", portfolio_url)
+                await safe_fill(page, "Other Website", portfolio_url)
 
-            # Location field (Greenhouse / Lever / Ashby)
-            try:
-                loc = page.get_by_label("Location", exact=False).first
-                if await loc.count() > 0:
-                    await loc.click()
-                    await loc.fill("Kanpur, India")
-                    await page.wait_for_timeout(1200)
-                    suggestion = page.locator(".pac-item").first
-                    if await suggestion.count() > 0:
-                        await suggestion.click()
-                    else:
-                        await loc.press("ArrowDown")
-                        await loc.press("Enter")
-                    print("  ✅ Location filled.")
-            except Exception:
-                pass
+            await fill_location(page)
 
             if os.path.exists(resume_file):
                 print("  -> Uploading resume...")
@@ -187,28 +498,19 @@ async def submit_one(job):
                     print("  ⚠️ Resume upload failed.")
 
             if not is_lever and not is_ashby:
-                print("  -> Filling Greenhouse dropdowns...")
-                await force_dropdown(page, "Are you open to working in person", "Yes")
-                await force_dropdown(page, "Are you currently bound by any agreements", "No")
-                await force_dropdown(page, "Are you legally authorized to work", "Yes")
-                await force_dropdown(page, "Will you now or in the future require company sponsorship", "Yes")
+                await fill_education_if_present(page)
 
-            print("  -> Filling custom text questions...")
-            textareas = page.locator("textarea")
-            textarea_count = await textareas.count()
-            for i, a in enumerate(answers):
-                if i < textarea_count:
-                    try:
-                        await textareas.nth(i).fill(a["answer"], timeout=3000)
-                    except Exception:
-                        pass
+            await solve_remaining_dropdowns(page, job_dict, profile)
+            await fill_required_checkboxes(page)
+            await fill_all_textareas(page, job_dict, profile, answers)
 
             print("  -> Clicking Submit Button...")
             try:
+                await submit_btn.scroll_into_view_if_needed()
                 await submit_btn.click(timeout=5000)
                 print("  🚀 Clicked Submit!")
 
-                await page.wait_for_timeout(4000)
+                await page.wait_for_timeout(5000)
                 page_content = await page.content()
 
                 if "Security code" in page_content or "verification code" in page_content.lower():
@@ -233,10 +535,12 @@ async def submit_one(job):
 
                 lower_content = (await page.content()).lower()
                 success_phrases = (
+                    "thank you for applying",
                     "thank you",
                     "application has been submitted",
                     "application submitted",
                     "received your application",
+                    "we have received your application",
                 )
                 if any(phrase in lower_content for phrase in success_phrases):
                     print("  ✅ Submitted successfully!")
@@ -249,7 +553,12 @@ async def submit_one(job):
                         screenshot_path=f"{shot_path}_submitted.png",
                     )
                 else:
-                    print("  ⚠️ Could not confirm success. Check screenshot.")
+                    validation_errors = await page.locator("[class*='error'], [role='alert']").all_inner_texts()
+                    err_summary = "; ".join(t.strip() for t in validation_errors if t.strip())[:300]
+                    if err_summary:
+                        print(f"  ⚠️ Validation errors on page: {err_summary}")
+                    else:
+                        print("  ⚠️ Could not confirm success. Check screenshot.")
                     await page.screenshot(path=f"{shot_path}_unknown.png", full_page=True)
                     update_status(
                         con,
@@ -257,6 +566,7 @@ async def submit_one(job):
                         "UNKNOWN",
                         attempt=attempt,
                         screenshot_path=f"{shot_path}_unknown.png",
+                        rationale=f"Submit unconfirmed: {err_summary}" if err_summary else job["rationale"],
                     )
 
             except Exception as e:
@@ -274,19 +584,32 @@ async def submit_one(job):
 
 async def main():
     con = get_db()
-    jobs = con.execute(
+    rows = con.execute(
         """SELECT * FROM applications
            WHERE status='AWAITING_APPROVAL'
            ORDER BY CASE
                WHEN url LIKE '%greenhouse.io%' OR url LIKE '%jobs.lever.co%' OR url LIKE '%jobs.ashbyhq.com%' THEN 0
                ELSE 1
            END, attempt ASC, score DESC, id ASC
-           LIMIT 10"""
+           LIMIT 40"""
     ).fetchall()
-    if not jobs:
+    if not rows:
         print("No jobs in AWAITING_APPROVAL.")
         return
-    for job in jobs:
+
+    # Deduplicate by company in one batch so we don't spam multiple copies at the same company.
+    seen_companies = set()
+    batch = []
+    for row in rows:
+        company_key = (row["company"] or "").strip().lower()
+        if company_key in seen_companies:
+            continue
+        seen_companies.add(company_key)
+        batch.append(row)
+        if len(batch) >= 10:
+            break
+
+    for job in batch:
         await submit_one(job)
 
 
