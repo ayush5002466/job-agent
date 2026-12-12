@@ -13,7 +13,17 @@ def _get_client():
 def draft_for_scored():
     con = get_db()
     profile = load_profile()
-    jobs = con.execute("SELECT * FROM applications WHERE status='SCORED' LIMIT 50").fetchall()
+    jobs = con.execute(
+        """SELECT * FROM applications
+           WHERE status='SCORED'
+           ORDER BY CASE
+               WHEN url LIKE '%jobs.ashbyhq.com%' THEN 0
+               WHEN url LIKE '%greenhouse.io%' THEN 1
+               WHEN url LIKE '%jobs.lever.co%' THEN 2
+               ELSE 3
+           END, score DESC, id ASC
+           LIMIT 30"""
+    ).fetchall()
     print(f"Found {len(jobs)} SCORED jobs to draft answers for.")
     if not jobs:
         return
@@ -66,7 +76,7 @@ Return JSON only: {{"cover_letter": "your text here"}}"""
                 print(" -> Groq rate limit reached; pausing drafting until next cycle.")
                 break
 
-        time.sleep(2)
+        time.sleep(3)
 
 
 if __name__ == "__main__":

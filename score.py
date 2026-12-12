@@ -36,20 +36,22 @@ def score_pending():
     jobs = con.execute(
         """SELECT * FROM applications
            WHERE status IN ('DISCOVERED', 'ERROR')
-           ORDER BY CASE
-               WHEN lower(title) LIKE '%intern%'
-                 OR lower(title) LIKE '%new grad%'
-                 OR lower(title) LIKE '%junior%'
-                 OR lower(title) LIKE '%graduate%'
-               THEN 0 ELSE 1
-           END,
-           CASE
-               WHEN url LIKE '%greenhouse.io%'
-                 OR url LIKE '%jobs.lever.co%'
-                 OR url LIKE '%jobs.ashbyhq.com%'
-               THEN 0 ELSE 1
-           END,
-           id ASC
+           ORDER BY
+               CASE WHEN status = 'DISCOVERED' THEN 0 ELSE 1 END,
+               CASE
+                   WHEN url LIKE '%jobs.ashbyhq.com%' THEN 0
+                   WHEN url LIKE '%greenhouse.io%' THEN 1
+                   WHEN url LIKE '%jobs.lever.co%' THEN 2
+                   ELSE 3
+               END,
+               CASE
+                   WHEN lower(title) LIKE '%intern%'
+                     OR lower(title) LIKE '%new grad%'
+                     OR lower(title) LIKE '%junior%'
+                     OR lower(title) LIKE '%graduate%'
+                   THEN 0 ELSE 1
+               END,
+               id ASC
            LIMIT 25"""
     ).fetchall()
     print(f"Found {len(jobs)} jobs to score.")
@@ -112,7 +114,7 @@ Return JSON only: {{"score": int, "rationale": "1 sentence"}}"""
                 break
             update_status(con, j["job_id"], "ERROR", score=0, rationale=f"Error: {err_str[:200]}")
 
-        time.sleep(2)
+        time.sleep(3)
 
 
 if __name__ == "__main__":

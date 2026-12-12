@@ -42,6 +42,14 @@ ASHBY_BOARDS = [
     ("langchain", "LangChain"),
     ("modal", "Modal"),
     ("cohere", "Cohere"),
+    ("elevenlabs", "ElevenLabs"),
+    ("resend", "Resend"),
+    ("sanity", "Sanity"),
+    ("baseten", "Baseten"),
+    ("hex", "Hex"),
+    ("incident", "incident.io"),
+    ("vapi", "Vapi"),
+    ("sierra", "Sierra"),
 ]
 
 LEVER_BOARDS = [

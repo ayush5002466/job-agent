@@ -368,6 +368,8 @@ async def _follow_outbound_apply(page, url: str):
     lower = url.lower()
     if "remoteok.com" in lower:
         selector = "a.action-apply, a[href*='/l/']"
+    elif "stripe.com" in lower:
+        selector = "a[href*='greenhouse.io'], a[href*='/careers/listing/'], a[href*='/jobs/listing/'], a:has-text('Apply')"
     elif "remotive.com" in lower or "himalayas.app" in lower or "arbeitnow.com" in lower:
         selector = "a:has-text('Apply'), a[href*='greenhouse.io'], a[href*='lever.co'], a[href*='ashbyhq.com']"
     else:
@@ -417,6 +419,15 @@ async def submit_one(job):
             await page.goto(job["url"], timeout=90000, wait_until="domcontentloaded")
             await page.wait_for_timeout(3000)
             await _follow_outbound_apply(page, job["url"])
+
+            # If a company careers page embeds Greenhouse in an iframe (e.g., Stripe), open the iframe URL directly.
+            gh_iframe = page.locator("iframe[src*='greenhouse.io']").first
+            if await gh_iframe.count() > 0:
+                iframe_src = await gh_iframe.get_attribute("src")
+                if iframe_src:
+                    print(f"  ↪️ Navigating into embedded Greenhouse form: {iframe_src}")
+                    await page.goto(iframe_src, timeout=60000, wait_until="domcontentloaded")
+                    await page.wait_for_timeout(2500)
 
             current_url = page.url.lower()
             is_lever = "lever.co" in current_url
