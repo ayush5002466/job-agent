@@ -37,7 +37,12 @@ def score_pending():
                  OR lower(title) LIKE '%graduate%'
                THEN 0 ELSE 1
            END,
-           CASE WHEN url LIKE '%greenhouse.io%' THEN 0 ELSE 1 END,
+           CASE
+               WHEN url LIKE '%greenhouse.io%'
+                 OR url LIKE '%jobs.lever.co%'
+                 OR url LIKE '%jobs.ashbyhq.com%'
+               THEN 0 ELSE 1
+           END,
            id ASC
            LIMIT 25"""
     ).fetchall()

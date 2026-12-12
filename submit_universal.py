@@ -11,12 +11,23 @@ from otp_reader import get_otp
 
 async def safe_fill(page, label: str, text: str) -> bool:
     try:
-        await page.get_by_label(label, exact=False).first.fill(text, timeout=3000)
+        await page.get_by_label(label, exact=False).first.fill(text, timeout=2500)
         print(f"  ✅ Filled '{label}'")
         return True
     except Exception:
-        print(f"  ⏭️ Skipped '{label}'")
         return False
+
+
+async def safe_fill_selector(page, selector: str, text: str, label: str) -> bool:
+    try:
+        loc = page.locator(selector).first
+        if await loc.count() > 0:
+            await loc.fill(text, timeout=2500)
+            print(f"  ✅ Filled '{label}'")
+            return True
+    except Exception:
+        pass
+    return False
 
 
 async def force_dropdown(page, question_part: str, option_text: str):
@@ -35,21 +46,29 @@ async def force_dropdown(page, question_part: str, option_text: str):
         await page.keyboard.press("Enter")
         print(f"  ✅ Selected '{option_text}' for '{question_part[:25]}...'")
     except Exception:
-        print(f"  ⚠️ Failed dropdown '{question_part[:25]}...'")
+        pass
 
 
-async def _follow_remoteok_apply(page, url: str):
-    """If landing on a RemoteOK listing page, try to follow its outbound apply link."""
-    if "remoteok.com" not in url.lower():
+async def _follow_outbound_apply(page, url: str):
+    """If landing on an aggregator listing page, follow its outbound apply link if present."""
+    lower = url.lower()
+    if "remoteok.com" in lower:
+        selector = "a.action-apply, a[href*='/l/']"
+    elif "remotive.com" in lower or "himalayas.app" in lower or "arbeitnow.com" in lower:
+        selector = "a:has-text('Apply'), a[href*='greenhouse.io'], a[href*='lever.co'], a[href*='ashbyhq.com']"
+    else:
         return
+
     try:
-        apply_link = page.locator("a.action-apply, a[href*='/l/']").first
+        apply_link = page.locator(selector).first
         if await apply_link.count() > 0:
             href = await apply_link.get_attribute("href")
-            if href:
-                target = f"https://remoteok.com{href}" if href.startswith("/") else href
-                print(f"  ↪️ Following RemoteOK apply link: {target}")
-                await page.goto(target, timeout=60000, wait_until="domcontentloaded")
+            if href and not href.startswith("#"):
+                if href.startswith("/"):
+                    from urllib.parse import urljoin
+                    href = urljoin(url, href)
+                print(f"  ↪️ Following outbound apply link: {href}")
+                await page.goto(href, timeout=60000, wait_until="domcontentloaded")
                 await page.wait_for_timeout(2500)
     except Exception:
         pass
@@ -57,10 +76,14 @@ async def _follow_remoteok_apply(page, url: str):
 
 async def submit_one(job):
     profile = load_profile()
+    full_name = profile.get("name", "Ayush Saraswat")
     first_name = profile.get("first_name", "Ayush")
     last_name = profile.get("last_name", "Saraswat")
     email = profile.get("email", "ayushsaraswat861@gmail.com")
     phone = profile.get("phone", "+919555171241")
+    links = profile.get("links") or {}
+    github_url = links.get("github", "")
+    portfolio_url = links.get("portfolio", "")
 
     con = get_db()
     attempt = (job["attempt"] or 0) + 1
@@ -79,11 +102,21 @@ async def submit_one(job):
         try:
             await page.goto(job["url"], timeout=90000, wait_until="domcontentloaded")
             await page.wait_for_timeout(3000)
-            await _follow_remoteok_apply(page, job["url"])
+            await _follow_outbound_apply(page, job["url"])
+
+            current_url = page.url.lower()
+            is_lever = "lever.co" in current_url
+            is_ashby = "ashbyhq.com" in current_url
 
             submit_btn = page.get_by_role("button", name="Submit application", exact=False).first
-            first_name_input = page.get_by_label("First Name", exact=False).first
-            has_form = (await submit_btn.count() > 0) or (await first_name_input.count() > 0)
+            if await submit_btn.count() == 0:
+                submit_btn = page.locator("button[type='submit']").first
+
+            has_form = (
+                (await submit_btn.count() > 0)
+                or (await page.locator("input[type='file'], input[name='email']").count() > 0)
+                or (await page.get_by_label("First Name", exact=False).count() > 0)
+            )
 
             if not has_form:
                 print("  ⏭️ Page does not expose a supported application form.")
@@ -97,19 +130,36 @@ async def submit_one(job):
                 )
                 return
 
-            print("  -> Filling standard fields...")
-            await safe_fill(page, "First Name", first_name)
-            await safe_fill(page, "Last Name", last_name)
-            await safe_fill(page, "Email", email)
-            await safe_fill(page, "Phone", phone)
+            print("  -> Filling candidate fields...")
+            if is_lever:
+                await safe_fill_selector(page, "input[name='name']", full_name, "Full name")
+                await safe_fill_selector(page, "input[name='email']", email, "Email")
+                await safe_fill_selector(page, "input[name='phone']", phone, "Phone")
+                await safe_fill_selector(page, "input[name='urls[GitHub]']", github_url, "GitHub")
+                await safe_fill_selector(page, "input[name='urls[Portfolio]']", portfolio_url, "Portfolio")
+            elif is_ashby:
+                if not await safe_fill_selector(page, "input[name='_systemfield_name']", full_name, "Name"):
+                    await safe_fill(page, "Name", full_name)
+                if not await safe_fill_selector(page, "input[name='_systemfield_email']", email, "Email"):
+                    await safe_fill(page, "Email", email)
+                await safe_fill(page, "Phone", phone)
+                await safe_fill(page, "GitHub", github_url)
+                await safe_fill(page, "Portfolio", portfolio_url)
+            else:
+                await safe_fill(page, "First Name", first_name)
+                await safe_fill(page, "Last Name", last_name)
+                await safe_fill(page, "Email", email)
+                await safe_fill(page, "Phone", phone)
+                await safe_fill(page, "GitHub", github_url)
+                await safe_fill(page, "Portfolio", portfolio_url)
 
-            print("  -> Filling Location...")
+            # Location field (Greenhouse / Lever / Ashby)
             try:
-                loc = page.get_by_label("Location (City)", exact=False).first
+                loc = page.get_by_label("Location", exact=False).first
                 if await loc.count() > 0:
                     await loc.click()
-                    await loc.fill("Kanpur")
-                    await page.wait_for_timeout(1500)
+                    await loc.fill("Kanpur, India")
+                    await page.wait_for_timeout(1200)
                     suggestion = page.locator(".pac-item").first
                     if await suggestion.count() > 0:
                         await suggestion.click()
@@ -118,7 +168,7 @@ async def submit_one(job):
                         await loc.press("Enter")
                     print("  ✅ Location filled.")
             except Exception:
-                print("  ⏭️ Location skipped.")
+                pass
 
             if os.path.exists(resume_file):
                 print("  -> Uploading resume...")
@@ -136,11 +186,12 @@ async def submit_one(job):
                 except Exception:
                     print("  ⚠️ Resume upload failed.")
 
-            print("  -> Filling Dropdowns...")
-            await force_dropdown(page, "Are you open to working in person", "Yes")
-            await force_dropdown(page, "Are you currently bound by any agreements", "No")
-            await force_dropdown(page, "Are you legally authorized to work", "Yes")
-            await force_dropdown(page, "Will you now or in the future require company sponsorship", "Yes")
+            if not is_lever and not is_ashby:
+                print("  -> Filling Greenhouse dropdowns...")
+                await force_dropdown(page, "Are you open to working in person", "Yes")
+                await force_dropdown(page, "Are you currently bound by any agreements", "No")
+                await force_dropdown(page, "Are you legally authorized to work", "Yes")
+                await force_dropdown(page, "Will you now or in the future require company sponsorship", "Yes")
 
             print("  -> Filling custom text questions...")
             textareas = page.locator("textarea")
@@ -172,7 +223,7 @@ async def submit_one(job):
                                 await inputs.nth(i).fill(char)
                                 await page.wait_for_timeout(100)
 
-                        await page.get_by_role("button", name="Submit application", exact=False).first.click()
+                        await submit_btn.click()
                         await page.wait_for_timeout(5000)
                         print("  🚀 Submitted OTP!")
                     else:
@@ -180,8 +231,14 @@ async def submit_one(job):
                         update_status(con, job["job_id"], "FAILED_OTP", attempt=attempt)
                         return
 
-                page_content = await page.content()
-                if "Thank you" in page_content or "application has been submitted" in page_content.lower():
+                lower_content = (await page.content()).lower()
+                success_phrases = (
+                    "thank you",
+                    "application has been submitted",
+                    "application submitted",
+                    "received your application",
+                )
+                if any(phrase in lower_content for phrase in success_phrases):
                     print("  ✅ Submitted successfully!")
                     await page.screenshot(path=f"{shot_path}_submitted.png", full_page=True)
                     update_status(
@@ -220,7 +277,10 @@ async def main():
     jobs = con.execute(
         """SELECT * FROM applications
            WHERE status='AWAITING_APPROVAL'
-           ORDER BY CASE WHEN url LIKE '%greenhouse.io%' THEN 0 ELSE 1 END, attempt ASC, score DESC, id ASC
+           ORDER BY CASE
+               WHEN url LIKE '%greenhouse.io%' OR url LIKE '%jobs.lever.co%' OR url LIKE '%jobs.ashbyhq.com%' THEN 0
+               ELSE 1
+           END, attempt ASC, score DESC, id ASC
            LIMIT 5"""
     ).fetchall()
     if not jobs:
