@@ -217,16 +217,17 @@ async def submit_one(job):
 
 async def main():
     con = get_db()
-    job = con.execute(
+    jobs = con.execute(
         """SELECT * FROM applications
            WHERE status='AWAITING_APPROVAL'
            ORDER BY CASE WHEN url LIKE '%greenhouse.io%' THEN 0 ELSE 1 END, attempt ASC, score DESC, id ASC
-           LIMIT 1"""
-    ).fetchone()
-    if job:
-        await submit_one(job)
-    else:
+           LIMIT 5"""
+    ).fetchall()
+    if not jobs:
         print("No jobs in AWAITING_APPROVAL.")
+        return
+    for job in jobs:
+        await submit_one(job)
 
 
 if __name__ == "__main__":

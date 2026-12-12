@@ -24,16 +24,13 @@ def auto_approve():
 
 def run_application_engine():
     con = get_db()
-    pending = con.execute(
-        """SELECT company, title FROM applications
-           WHERE status='AWAITING_APPROVAL'
-           ORDER BY CASE WHEN url LIKE '%greenhouse.io%' THEN 0 ELSE 1 END, attempt ASC, score DESC, id ASC
-           LIMIT 1"""
-    ).fetchone()
-    if pending:
-        print(f"\n🚀 Applying to {pending['title']} @ {pending['company']}...")
+    pending_count = con.execute(
+        "SELECT COUNT(*) FROM applications WHERE status='AWAITING_APPROVAL'"
+    ).fetchone()[0]
+    if pending_count:
+        print(f"\n🚀 Processing up to 5 of {pending_count} AWAITING_APPROVAL jobs...")
         try:
-            subprocess.run(["python3", "submit_universal.py"], timeout=240)
+            subprocess.run(["python3", "submit_universal.py"], timeout=480)
         except Exception as e:
             print(f"Subprocess error: {e}")
 

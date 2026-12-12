@@ -13,7 +13,7 @@ def _get_client():
 def draft_for_scored():
     con = get_db()
     profile = load_profile()
-    jobs = con.execute("SELECT * FROM applications WHERE status='SCORED' LIMIT 10").fetchall()
+    jobs = con.execute("SELECT * FROM applications WHERE status='SCORED' LIMIT 25").fetchall()
     print(f"Found {len(jobs)} SCORED jobs to draft answers for.")
     if not jobs:
         return
