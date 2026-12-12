@@ -42,8 +42,8 @@ def _deterministic_option(question: str, options: list[str]) -> str:
                     return opt
         return ""
 
-    if "country" in q and ("reside" in q or "located" in q or "live" in q or "residence" in q):
-        return pick("india")
+    if "country" in q and ("reside" in q or "located" in q or "live" in q or "residence" in q or "working in" in q or "anticipate" in q):
+        return pick("india", "remote")
     if ("eligible to work" in q or "authorized to work" in q or "right to work" in q or "permission to work" in q):
         return pick("yes") if "india" in q else pick("no")
     if "sponsorship" in q:
@@ -584,7 +584,7 @@ async def submit_one(job):
 
         try:
             await page.goto(job["url"], timeout=90000, wait_until="domcontentloaded")
-            await page.wait_for_timeout(3000)
+            await page.wait_for_timeout(2000)
             await _follow_outbound_apply(page, job["url"])
 
             # If a company careers page embeds Greenhouse in an iframe (e.g., Stripe), open the iframe URL directly.
@@ -594,7 +594,15 @@ async def submit_one(job):
                 if iframe_src:
                     print(f"  ↪️ Navigating into embedded Greenhouse form: {iframe_src}")
                     await page.goto(iframe_src, timeout=60000, wait_until="domcontentloaded")
-                    await page.wait_for_timeout(2500)
+                    await page.wait_for_timeout(2000)
+
+            try:
+                await page.wait_for_selector(
+                    "input[type='file'], button[type='submit'], input[name='email'], input[id*='first_name']",
+                    timeout=10000,
+                )
+            except Exception:
+                pass
 
             current_url = page.url.lower()
             is_lever = "lever.co" in current_url

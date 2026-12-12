@@ -60,6 +60,22 @@ ASHBY_BOARDS = [
     ("vapi", "Vapi"),
     ("sierra", "Sierra"),
     ("openai", "OpenAI"),
+    ("airbyte", "Airbyte"),
+    ("prefect", "Prefect"),
+    ("sentry", "Sentry"),
+    ("clickhouse", "ClickHouse"),
+    ("pinecone", "Pinecone"),
+    ("weaviate", "Weaviate"),
+    ("harvey", "Harvey"),
+    ("zapier", "Zapier"),
+    ("livekit", "LiveKit"),
+    ("firecrawl", "Firecrawl"),
+    ("e2b", "E2B"),
+    ("temporal", "Temporal"),
+    ("runpod", "RunPod"),
+    ("anyscale", "Anyscale"),
+    ("benchling", "Benchling"),
+    ("crusoe", "Crusoe"),
 ]
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
