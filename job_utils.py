@@ -115,7 +115,12 @@ def is_early_career(title: str) -> bool:
 def chat_json_with_fallback(
     client,
     prompt: str,
-    models: tuple[str, ...] = ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "openai/gpt-oss-20b"),
+    models: tuple[str, ...] = (
+        "openai/gpt-oss-20b",
+        "llama-3.3-70b-versatile",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "qwen/qwen3-32b",
+    ),
 ) -> dict:
     """Call Groq JSON completion across fallback models, raising the last error if all fail."""
     import json
@@ -131,8 +136,10 @@ def chat_json_with_fallback(
             return json.loads(resp.choices[0].message.content)
         except Exception as err:
             last_err = err
-            if "429" in str(err) or "rate_limit" in str(err).lower():
-                time.sleep(2)
+            err_lower = str(err).lower()
+            if any(k in err_lower for k in ("429", "rate_limit", "404", "does not exist", "not_found", "decommissioned")):
+                if "429" in err_lower or "rate_limit" in err_lower:
+                    time.sleep(2)
                 continue
             raise
     raise last_err
