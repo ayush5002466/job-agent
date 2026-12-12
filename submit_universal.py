@@ -765,6 +765,16 @@ async def submit_one(job):
 
 async def main():
     con = get_db()
+    captcha_companies = {
+        r[0].strip().lower()
+        for r in con.execute(
+            """SELECT company FROM applications
+               WHERE status='NEEDS_MANUAL_CAPTCHA'
+               GROUP BY company
+               HAVING COUNT(*) >= 2"""
+        ).fetchall()
+        if r[0]
+    }
     rows = con.execute(
         """SELECT * FROM applications
            WHERE status='AWAITING_APPROVAL'
@@ -773,25 +783,29 @@ async def main():
                WHEN url LIKE '%greenhouse.io%' THEN 1
                WHEN url LIKE '%jobs.lever.co%' THEN 2
                ELSE 3
-           END, attempt ASC, score DESC, id ASC
-           LIMIT 40"""
+           END, attempt ASC, score DESC, id ASC"""
     ).fetchall()
     if not rows:
         print("No jobs in AWAITING_APPROVAL.")
         return
 
-    # Deduplicate by company in one batch so we don't spam multiple copies at the same company.
+    # Deduplicate by company (1 per company per batch) and skip companies with >=2 CAPTCHA hits.
     seen_companies = set()
     batch = []
     for row in rows:
         company_key = (row["company"] or "").strip().lower()
-        if company_key in seen_companies:
+        if company_key in seen_companies or company_key in captcha_companies:
             continue
         seen_companies.add(company_key)
         batch.append(row)
         if len(batch) >= 15:
             break
 
+    if not batch:
+        print("Only CAPTCHA-blocked companies remain in AWAITING_APPROVAL.")
+        return
+
+    print(f"Submitting batch of {len(batch)} unique companies (skipping {len(captcha_companies)} CAPTCHA-gated companies)...")
     for job in batch:
         await submit_one(job)
 

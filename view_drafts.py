@@ -116,6 +116,7 @@ try:
 
     review_jobs = [r for r in rows if r["status"] in ("DRAFTED", "AWAITING_APPROVAL")]
     submitted_jobs = [r for r in rows if r["status"] == "SUBMITTED"]
+    captcha_jobs = [r for r in rows if r["status"] == "NEEDS_MANUAL_CAPTCHA"]
     other_jobs = [r for r in rows if r["status"] not in ("DRAFTED", "AWAITING_APPROVAL", "SUBMITTED")]
 
     m1, m2, m3, m4 = st.columns(4)
@@ -124,9 +125,10 @@ try:
     m3.metric("Submitted", len(submitted_jobs))
     m4.metric("In Progress / Other", len(other_jobs))
 
-    tab_review, tab_submitted, tab_all = st.tabs([
+    tab_review, tab_submitted, tab_captcha, tab_all = st.tabs([
         f"📝 Drafts & Approval ({len(review_jobs)})",
         f"✅ Submitted ({len(submitted_jobs)})",
+        f"🛑 Needs CAPTCHA ({len(captcha_jobs)})",
         f"📋 All Jobs ({len(rows)})",
     ])
 
@@ -163,6 +165,12 @@ try:
 
     with tab_submitted:
         render_job_list(submitted_jobs, "No submitted applications yet.")
+
+    with tab_captcha:
+        render_job_list(
+            captcha_jobs,
+            "No CAPTCHA-gated jobs yet. Open any listed URL in your browser to submit manually with the drafted answer below.",
+        )
 
     with tab_all:
         if counts:
