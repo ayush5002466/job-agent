@@ -1,0 +1,111 @@
+import html
+import re
+from pathlib import Path
+import yaml
+
+try:
+    from bs4 import BeautifulSoup
+except ImportError:
+    BeautifulSoup = None
+
+PROFILE_PATH = Path("profile.yaml")
+
+# Word-boundary rules so "intern" never matches "internal" or "international".
+TECH_ROLE_RE = re.compile(
+    r"\b("
+    r"software|backend|back-end|java|python|spring|full[- ]?stack|"
+    r"platform|infrastructure|api|cloud|devops|distributed|systems|swe"
+    r")\b",
+    re.IGNORECASE,
+)
+
+ROLE_NOUN_RE = re.compile(
+    r"\b("
+    r"engineer|engineering|developer|programmer|intern|internship|"
+    r"trainee|apprentice|fellow|new grad|graduate|swe|co-op"
+    r")\b",
+    re.IGNORECASE,
+)
+
+EXCLUDED_TITLE_RE = re.compile(
+    r"\b("
+    r"senior|sr\.?|staff|principal|lead|manager|mgr|director|vp|head|"
+    r"architect|chief|founding|distinguished|level\s*[3-9]|l[3-9]|"
+    r"(?:engineer|developer|sde|swe)\s*[2-9]|ii|iii|iv|"
+    r"wholesaler|sales|marketing|recruiter|recruiting|people\s+ops|hr|"
+    r"human\s+resources|tax|accounting|finance|financial|legal|counsel|"
+    r"m&a|praktikum|events|interpreter|translator|nurse|clinical|medical|"
+    r"content|writer|copywriter|documentation|designer|ux|ui|frontend|front-end|"
+    r"react|vue|angular|ios|android|mobile|embedded|firmware|"
+    r"dynamics\s*365|salesforce|support|developer\s+relations|devrel|"
+    r"developer\s+advocate|product\s+manager|solution\s+specialist|"
+    r"latam|brazil|germany|gemany|sweden|high\s+school|phd"
+    r")\b",
+    re.IGNORECASE,
+)
+
+EARLY_CAREER_RE = re.compile(
+    r"\b("
+    r"intern|internship|new\s+grad|graduate|fresher|junior|jr\.?|"
+    r"entry[- ]?level|trainee|apprentice|co-op|student"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# RemoteOK injects base64 IP canary tokens like "#RMjAuMTEwLjE2Ni4yMzk=" or "RMjAu..."
+CANARY_RE = re.compile(r"#?R[A-Za-z0-9+/]{12,}={0,2}")
+
+
+def load_profile() -> dict:
+    """Load candidate profile from profile.yaml."""
+    if PROFILE_PATH.exists():
+        return yaml.safe_load(PROFILE_PATH.read_text(encoding="utf-8")) or {}
+    return {
+        "name": "Ayush Saraswat",
+        "first_name": "Ayush",
+        "last_name": "Saraswat",
+        "email": "ayushsaraswat861@gmail.com",
+        "phone": "+919555171241",
+        "location": "Kanpur, India",
+        "skills": ["Java 21", "Python", "Spring Boot", "PostgreSQL", "Docker", "REST APIs"],
+    }
+
+
+def fix_mojibake(text: str) -> str:
+    """Repair common UTF-8-decoded-as-Latin-1 sequences (e.g. em-dash, curly apostrophe)."""
+    if not text:
+        return ""
+    try:
+        fixed = text.encode("latin1").decode("utf-8")
+        return fixed
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+
+
+def clean_description(raw_text: str, max_chars: int = 3000) -> str:
+    """Strip HTML tags, repair mojibake, and remove anti-scraper canary tokens."""
+    if not raw_text:
+        return ""
+    text = fix_mojibake(raw_text)
+    if "<" in text and ">" in text:
+        if BeautifulSoup is not None:
+            text = BeautifulSoup(text, "html.parser").get_text(" ", strip=True)
+        else:
+            text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = CANARY_RE.sub("", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:max_chars]
+
+
+def is_relevant_title(title: str) -> bool:
+    """Return True for non-senior software/backend/Java/Python engineering or intern titles."""
+    t = fix_mojibake(title or "")
+    if not t or EXCLUDED_TITLE_RE.search(t):
+        return False
+    return bool(TECH_ROLE_RE.search(t) and ROLE_NOUN_RE.search(t))
+
+
+def is_early_career(title: str) -> bool:
+    """Return True if a relevant title explicitly targets interns, new grads, or juniors."""
+    t = fix_mojibake(title or "")
+    return is_relevant_title(t) and bool(EARLY_CAREER_RE.search(t))

@@ -1,6 +1,37 @@
 name: Ayush Saraswat
-email: ayushsaraswat961@gmail.com
-phone: +919555171241
+first_name: Ayush
+last_name: Saraswat
+email: ayushsaraswat861@gmail.com
+phone: "+919555171241"
+location: Kanpur, India
+experience_level: "Third-year B.Tech CSE (AI) student (graduating 2028), seeking backend / software engineering internships or entry-level roles"
+education: "PSIT, AKTU — B.Tech Computer Science & Engineering (AI Specialization), 2024–2028"
+skills:
+  - Java 21
+  - Python
+  - SQL
+  - Spring Boot
+  - Spring Data JPA
+  - REST APIs
+  - PostgreSQL 17
+  - JUnit
+  - Swagger/OpenAPI
+  - Docker
+  - Docker Compose
+  - GitHub Actions
+  - Git
+  - Maven
+projects:
+  - name: Task Manager REST API
+    stack: "Java 21, Spring Boot, Spring Data JPA, PostgreSQL 17, Docker Compose, Swagger/OpenAPI, JUnit"
+    summary: "Built a Spring Boot CRUD REST API with centralized global exception handling, Docker Compose setup, OpenAPI docs, and 6 JUnit tests."
+  - name: Opportunity Network OS
+    stack: "Python, REST APIs, JSON, Unit Testing, GitHub Actions"
+    summary: "Built a Python job-discovery and eligibility-screening engine pulling public Greenhouse JSON listings with 47 unit tests and CI."
+achievements:
+  - "EY National Case Challenge – Round 2 (1,000+ competing teams)"
+  - "EY Techathon – Round 1"
+  - "IIT BHU CaseX & IIT ISM Forecasting Competitions"
 links:
   github: https://github.com/ayush5002466
   portfolio: https://my-portfolio-six-theta-yil8fepa0s.vercel.app/

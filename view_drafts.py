@@ -14,6 +14,7 @@ import requests
 import streamlit as st
 
 from db import DB, get_db
+from job_utils import fix_mojibake
 
 GITHUB_REPO = os.getenv("GITHUB_REPO", "ayush5002466/job-agent")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
@@ -95,7 +96,9 @@ try:
             return
         for j in job_list:
             score_label = j["score"] if j["score"] is not None else "N/A"
-            header = f"🏢 {j['title']} @ {j['company']} — {j['status']} (Score: {score_label})"
+            title = fix_mojibake(j["title"] or "")
+            company = fix_mojibake(j["company"] or "")
+            header = f"🏢 {title} @ {company} — {j['status']} (Score: {score_label})"
             with st.expander(header):
                 st.markdown(f"**Status:** `{j['status']}` | **Updated:** `{j['updated_at']}`")
                 if j["rationale"]:

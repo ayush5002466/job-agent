@@ -1,69 +1,109 @@
-import json, os, yaml, time, requests
+import json
+import os
+import time
+import requests
 from bs4 import BeautifulSoup
 from groq import Groq
 from db import get_db, update_status
+from job_utils import clean_description, is_early_career, is_relevant_title, load_profile
 
-client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+def _get_client():
+    return Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-profile = {"name": "Ayush Saraswat", "skills": ["Java", "Python", "Spring Boot"]}
 
-PRIORITY_KEYWORDS = ["intern", "new grad", "graduate", "fresher", "junior", "entry level", "trainee", "apprentice"]
-TECH_KEYWORDS = ["software", "developer", "backend", "frontend", "java", "python", "engineer", "data", "cloud", "devops", "tech"]
+def _fetch_description(job) -> str:
+    """Prefer the description already stored in SQLite; fetch the URL only if missing."""
+    desc = clean_description(job["description"] or "")
+    if len(desc) >= 80:
+        return desc
+    try:
+        r = requests.get(job["url"], headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        soup = BeautifulSoup(r.text, "html.parser")
+        return clean_description(" ".join(soup.stripped_strings))
+    except Exception:
+        return desc or "No description available."
 
-def is_priority(title):
-    title_lower = title.lower()
-    has_priority = any(kw in title_lower for kw in PRIORITY_KEYWORDS)
-    has_tech = any(kw in title_lower for kw in TECH_KEYWORDS)
-    return has_priority and has_tech
 
 def score_pending():
     con = get_db()
-    # NOW WE ALSO PICK UP JOBS THAT PREVIOUSLY FAILED (ERROR)
-    jobs = con.execute("SELECT * FROM applications WHERE status IN ('DISCOVERED', 'ERROR') LIMIT 5").fetchall()
-    print(f"Found {len(jobs)} jobs to process.")
-    
-    for j in jobs:
-        try:
-            if is_priority(j['title']):
-                print(f"⭐ PRIORITY: {j['title']} @ {j['company']} — auto-scoring 85")
-                update_status(con, j["job_id"], "SCORED", score=85, rationale="Priority tech job. Auto-scored.")
-                continue
-            
-            print(f"Fetching details for {j['title']} @ {j['company']}...")
-            try:
-                r = requests.get(j['url'], timeout=10)
-                soup = BeautifulSoup(r.text, 'html.parser')
-                description = ' '.join(soup.stripped_strings)[:3000] 
-            except Exception:
-                description = "Could not load description."
-                
-            print(f"Scoring {j['title']}...")
-            
-            prompt = f"""Score this job 0-100 for fit.
-CANDIDATE: {json.dumps(profile)}
-JOB: {description}
+    profile = load_profile()
+    jobs = con.execute(
+        """SELECT * FROM applications
+           WHERE status IN ('DISCOVERED', 'ERROR')
+           ORDER BY CASE
+               WHEN lower(title) LIKE '%intern%'
+                 OR lower(title) LIKE '%new grad%'
+                 OR lower(title) LIKE '%junior%'
+                 OR lower(title) LIKE '%graduate%'
+               THEN 0 ELSE 1
+           END,
+           CASE WHEN url LIKE '%greenhouse.io%' THEN 0 ELSE 1 END,
+           id ASC
+           LIMIT 25"""
+    ).fetchall()
+    print(f"Found {len(jobs)} jobs to score.")
 
-RULES:
-- Software/Backend/Java/Developer: score 50-70
-- Ignore years of experience
-- Only score below 30 if: requires PhD, US Security Clearance, or is non-technical
+    for j in jobs:
+        title = j["title"] or ""
+        company = j["company"] or ""
+        try:
+            if not is_relevant_title(title):
+                update_status(
+                    con,
+                    j["job_id"],
+                    "REJECTED",
+                    score=10,
+                    rationale="Filtered out by title eligibility rules (senior, non-backend, or non-tech role).",
+                )
+                print(f" -> Rejected by title filter: {title} @ {company}")
+                continue
+
+            if is_early_career(title):
+                print(f"⭐ PRIORITY: {title} @ {company} — auto-scoring 85")
+                update_status(
+                    con,
+                    j["job_id"],
+                    "SCORED",
+                    score=85,
+                    rationale="Early-career software/backend role matching candidate profile.",
+                )
+                continue
+
+            description = _fetch_description(j)
+            print(f"Scoring {title} @ {company}...")
+
+            prompt = f"""Score this job 0-100 for fit for this candidate.
+CANDIDATE PROFILE: {json.dumps(profile)}
+JOB TITLE: {title}
+COMPANY: {company}
+JOB DESCRIPTION: {description}
+
+STRICT SCORING RULES:
+- Candidate is a 3rd-year B.Tech CSE student (graduating 2028) seeking backend/software internships or entry-level Java/Python/Spring Boot roles.
+- Score 0-30 (REJECTED) if the description requires 3+ years of full-time experience, senior/staff/principal/lead level, PhD, US Security Clearance, or is non-backend/non-engineering.
+- Score 50-85 if it is an internship, new-grad, junior, or entry-level software/backend/Java/Python/API/cloud role.
+- Be realistic and base the 1-sentence rationale strictly on the actual title and description.
 
 Return JSON only: {{"score": int, "rationale": "1 sentence"}}"""
-            
-            chat_completion = client.chat.completions.create(
+
+            chat_completion = _get_client().chat.completions.create(
                 messages=[{"role": "user", "content": prompt}],
-                # USING THE CURRENT RECOMMENDED MODEL
                 model="openai/gpt-oss-20b",
-                response_format={"type": "json_object"}
+                response_format={"type": "json_object"},
             )
-            text = chat_completion.choices[0].message.content
-            data = json.loads(text)
-            new_status = "SCORED" if data["score"] >= 40 else "REJECTED"
-            update_status(con, j["job_id"], new_status, score=data["score"], rationale=data["rationale"])
-            print(f" -> Score: {data['score']} ({new_status})")
-            
+            data = json.loads(chat_completion.choices[0].message.content)
+            score_val = int(data.get("score", 0))
+            rationale = str(data.get("rationale", "")).strip()[:400]
+            new_status = "SCORED" if score_val >= 40 else "REJECTED"
+            update_status(con, j["job_id"], new_status, score=score_val, rationale=rationale)
+            print(f" -> Score: {score_val} ({new_status})")
+
         except Exception as e:
-            print(f" -> Error processing {j['title']}: {e}")
+            print(f" -> Error processing {title}: {e}")
             update_status(con, j["job_id"], "ERROR", score=0, rationale=f"Error: {str(e)[:200]}")
-        
-        time.sleep(5)
+
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    score_pending()
