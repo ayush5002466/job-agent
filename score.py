@@ -44,7 +44,7 @@ def score_pending():
                THEN 0 ELSE 1
            END,
            id ASC
-           LIMIT 25"""
+           LIMIT 50"""
     ).fetchall()
     print(f"Found {len(jobs)} jobs to score.")
 

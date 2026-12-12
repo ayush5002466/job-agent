@@ -281,7 +281,7 @@ async def main():
                WHEN url LIKE '%greenhouse.io%' OR url LIKE '%jobs.lever.co%' OR url LIKE '%jobs.ashbyhq.com%' THEN 0
                ELSE 1
            END, attempt ASC, score DESC, id ASC
-           LIMIT 5"""
+           LIMIT 10"""
     ).fetchall()
     if not jobs:
         print("No jobs in AWAITING_APPROVAL.")
