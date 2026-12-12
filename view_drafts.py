@@ -1,41 +1,130 @@
 # Fix for SQLite version on Streamlit Cloud
-__import__('pysqlite3')
-import sys
-sys.modules['sqlite3'] = sys.modules.pop('pysqlite3')
+try:
+    __import__("pysqlite3")
+    import sys
+    sys.modules["sqlite3"] = sys.modules.pop("pysqlite3")
+except ImportError:
+    pass
 
-import streamlit as st
 import json
-from db import get_db
+import os
+from pathlib import Path
 
-# Set up the page layout
+import requests
+import streamlit as st
+
+from db import DB, get_db
+
+GITHUB_REPO = os.getenv("GITHUB_REPO", "ayush5002466/job-agent")
+GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
+REMOTE_DB_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data/applications.db"
+
 st.set_page_config(page_title="Job Agent Dashboard", page_icon="🤖", layout="wide")
 
-st.title("🤖 AI Job Agent Dashboard")
-st.write("Here are the jobs the agent has drafted applications for, waiting for your review.")
+
+@st.cache_data(ttl=300, show_spinner=False)
+def sync_remote_db(url: str) -> tuple[bool, str]:
+    """Download the latest SQLite database from GitHub Raw into data/applications.db."""
+    try:
+        resp = requests.get(url, timeout=15)
+        if resp.status_code == 404:
+            return False, (
+                "No `data/applications.db` found on GitHub `main` yet. "
+                "Trigger the **Run Job Agent** GitHub Action once so it commits the database."
+            )
+        resp.raise_for_status()
+        if not resp.content.startswith(b"SQLite format 3"):
+            return False, "Downloaded file is not a valid SQLite database."
+
+        DB.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = Path(f"{DB}.tmp")
+        tmp_path.write_bytes(resp.content)
+        tmp_path.replace(DB)
+        return True, f"Synced latest database from `{GITHUB_REPO}@{GITHUB_BRANCH}`."
+    except Exception as exc:
+        return False, f"Could not sync remote database (using local copy if present): {exc}"
+
+
+header_col, action_col = st.columns([4, 1])
+with header_col:
+    st.title("🤖 AI Job Agent Dashboard")
+    st.write("Review drafted job applications and track pipeline progress.")
+with action_col:
+    st.write("")
+    if st.button("🔄 Sync Latest DB", use_container_width=True):
+        sync_remote_db.clear()
+        st.rerun()
+
+if not DB.exists():
+    sync_remote_db.clear()
+
+synced, sync_msg = sync_remote_db(REMOTE_DB_URL)
+if synced:
+    st.caption(f"✅ {sync_msg}")
+else:
+    st.warning(sync_msg)
 
 try:
     con = get_db()
-    # Look for both DRAFTED and AWAITING_APPROVAL statuses
-    jobs = con.execute("SELECT * FROM applications WHERE status IN ('DRAFTED', 'AWAITING_APPROVAL')").fetchall()
-    
-    if not jobs:
-        st.info("No drafts found in the database yet. The agent is still working!")
-    else:
-        for j in jobs:
-            # Create a dropdown for each job
-            with st.expander(f"🏢 {j['title']} @ {j['company']} — Score: {j['score']}"):
-                st.markdown(f"**Rationale:** {j['rationale']}")
-                st.markdown(f"**URL:** [Apply Here]({j['url']})")
+    rows = con.execute("SELECT * FROM applications ORDER BY updated_at DESC, id DESC").fetchall()
+
+    counts: dict[str, int] = {}
+    for row in rows:
+        status = row["status"] or "UNKNOWN"
+        counts[status] = counts.get(status, 0) + 1
+
+    review_jobs = [r for r in rows if r["status"] in ("DRAFTED", "AWAITING_APPROVAL")]
+    submitted_jobs = [r for r in rows if r["status"] == "SUBMITTED"]
+    other_jobs = [r for r in rows if r["status"] not in ("DRAFTED", "AWAITING_APPROVAL", "SUBMITTED")]
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Total Jobs", len(rows))
+    m2.metric("Ready for Review", len(review_jobs))
+    m3.metric("Submitted", len(submitted_jobs))
+    m4.metric("In Progress / Other", len(other_jobs))
+
+    tab_review, tab_submitted, tab_all = st.tabs([
+        f"📝 Drafts & Approval ({len(review_jobs)})",
+        f"✅ Submitted ({len(submitted_jobs)})",
+        f"📋 All Jobs ({len(rows)})",
+    ])
+
+    def render_job_list(job_list, empty_message: str) -> None:
+        if not job_list:
+            st.info(empty_message)
+            return
+        for j in job_list:
+            score_label = j["score"] if j["score"] is not None else "N/A"
+            header = f"🏢 {j['title']} @ {j['company']} — {j['status']} (Score: {score_label})"
+            with st.expander(header):
+                st.markdown(f"**Status:** `{j['status']}` | **Updated:** `{j['updated_at']}`")
+                if j["rationale"]:
+                    st.markdown(f"**Rationale:** {j['rationale']}")
+                if j["url"]:
+                    st.markdown(f"**URL:** [Open Job Posting]({j['url']})")
                 st.divider()
-                
                 st.write("### 📝 Drafted Answers")
                 answers = json.loads(j["draft_answers"] or "[]")
                 if not answers:
                     st.write("No answers drafted yet.")
-                
-                for a in answers:
-                    st.write(f"**❓ {a['question']}**")
-                    st.info(a['answer'])
+                else:
+                    for a in answers:
+                        st.write(f"**❓ {a.get('question', 'Question')}**")
+                        st.info(a.get("answer", ""))
+
+    with tab_review:
+        render_job_list(
+            review_jobs,
+            "No drafts in DRAFTED or AWAITING_APPROVAL status yet.",
+        )
+
+    with tab_submitted:
+        render_job_list(submitted_jobs, "No submitted applications yet.")
+
+    with tab_all:
+        if counts:
+            st.write("Status breakdown:", counts)
+        render_job_list(rows, "No jobs found in the database yet.")
 
 except Exception as e:
     st.error(f"Error loading dashboard: {e}")
