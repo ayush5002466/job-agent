@@ -47,7 +47,7 @@ def cleanup_ineligible():
            SET status='AWAITING_APPROVAL', updated_at=CURRENT_TIMESTAMP
            WHERE company='Stripe'
              AND status IN ('UNKNOWN', 'FAILED_OTP')
-             AND COALESCE(attempt, 0) <= 1"""
+             AND COALESCE(attempt, 0) <= 2"""
     )
     if cur.rowcount:
         con.commit()
@@ -68,6 +68,29 @@ def cleanup_ineligible():
     if moved:
         con.commit()
         print(f"🔗 Moved {moved} portal jobs to APPLY_ON_SITE tab.")
+
+    # Move remaining AWAITING_APPROVAL rows at CAPTCHA-blocked companies into NEEDS_MANUAL_CAPTCHA
+    # so Auto-Apply Queue only counts actually auto-applicable jobs.
+    captcha_companies = {
+        r[0].strip().lower()
+        for r in con.execute(
+            "SELECT company FROM applications WHERE status='NEEDS_MANUAL_CAPTCHA' GROUP BY company HAVING COUNT(*) >= 2"
+        ).fetchall()
+        if r[0]
+    }
+    if captcha_companies:
+        awaiting = con.execute("SELECT job_id, company FROM applications WHERE status='AWAITING_APPROVAL'").fetchall()
+        moved_captcha = 0
+        for ar in awaiting:
+            if (ar["company"] or "").strip().lower() in captcha_companies:
+                con.execute(
+                    "UPDATE applications SET status='NEEDS_MANUAL_CAPTCHA', rationale='Skipped auto-submit (CAPTCHA-gated company); open URL to submit manually.', updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+                    (ar["job_id"],),
+                )
+                moved_captcha += 1
+        if moved_captcha:
+            con.commit()
+            print(f"🛑 Moved {moved_captcha} CAPTCHA-company rows to NEEDS_MANUAL_CAPTCHA.")
 
 
 MANUAL_PORTAL_HOSTS = (

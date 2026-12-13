@@ -302,6 +302,7 @@ async def solve_remaining_dropdowns(page, job: dict, profile: dict):
             if not q_label or meta.get("hasValue"):
                 continue
 
+            q_lower = q_label.lower()
             q_clean = q_lower.replace("*", "").strip()
             if _should_skip_question(q_lower):
                 continue
@@ -332,20 +333,21 @@ async def solve_remaining_dropdowns(page, job: dict, profile: dict):
                 await page.keyboard.press("Escape")
                 continue
 
-            options = []
-            for j in range(min(opt_count, 25)):
-                txt = (await options_loc.nth(j).inner_text()).strip()
-                if txt:
-                    options.append(txt)
+            # For long country/location dropdowns (25+ options), filter by typing "India" first.
+            if opt_count >= 25 and ("country" in q_lower or "location" in q_lower):
+                await cb.fill("India")
+                await page.wait_for_timeout(350)
+                opt_count = await options_loc.count()
 
+            all_texts = [t.strip() for t in await options_loc.all_inner_texts() if t.strip()]
+            options = all_texts[:30]
             if not options:
                 await page.keyboard.press("Escape")
                 continue
 
             choice = _ask_groq_option(q_label, options, job, profile)
             clicked = False
-            for j in range(min(opt_count, 25)):
-                txt = (await options_loc.nth(j).inner_text()).strip()
+            for j, txt in enumerate(all_texts):
                 if txt == choice:
                     await options_loc.nth(j).click(timeout=3000)
                     clicked = True
