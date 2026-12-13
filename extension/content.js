@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  let PROFILE = {
+  const PROFILE = {
     fullName: "Ayush Saraswat",
     firstName: "Ayush",
     lastName: "Saraswat",
@@ -19,14 +19,13 @@
     gradMonth: "May",
     github: "https://github.com/ayush5002466",
     portfolio: "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/",
-    linkedin: "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/",
     employer: "PSIT, AKTU (Student)",
     jobTitle: "B.Tech CSE Student / Backend Developer",
     defaultCoverLetter:
-      "I am Ayush Saraswat, a third-year B.Tech Computer Science (AI) student at PSIT, AKTU (graduating 2028) from Kanpur, India. " +
-      "I build backend systems using Java 21, Spring Boot, PostgreSQL 17, Docker, Python, and Playwright — including a Task Manager REST API " +
-      "(with Spring Data JPA, OpenAPI docs, Docker Compose, and 6 JUnit tests) and an Autonomous AI Job Application Agent (Python, SQLite, Groq/Llama 3, GitHub Actions). " +
-      "I am excited to contribute strong engineering fundamentals, clean backend code, and fast learning to your team."
+      "I am Ayush Saraswat, a third-year B.Tech Computer Science (AI) student at PSIT, AKTU (graduating May 2028) in Kanpur, India. " +
+      "I build backend services using Java 21, Spring Boot, PostgreSQL 17, Docker Compose, Python, and Playwright — including a Task Manager REST API " +
+      "(Spring Data JPA, OpenAPI, Docker Compose, 6 JUnit tests) and an Autonomous AI Job Application Agent (Python, SQLite, Groq/Llama 3, GitHub Actions). " +
+      "I am excited to bring strong backend fundamentals and fast execution to your engineering team."
   };
 
   const JOB_HOST_HINTS = [
@@ -45,16 +44,12 @@
     "indeed.com",
     "smartrecruiters.com",
     "myworkdayjobs.com",
-    "icims.com",
-    "bamboohr.com",
-    "jobvite.com",
     "stripe.com",
     "databricks.com",
     "brex.com",
     "coinbase.com",
     "robinhood.com",
     "figma.com",
-    "dropbox.jobs",
     "canonical.com"
   ];
 
@@ -62,8 +57,6 @@
   let hostEl = null;
   let shadow = null;
   let lastMatchedJob = null;
-  let totalFilledThisRun = 0;
-  let totalResumesThisRun = 0;
 
   function normalizeUrl(u) {
     return (u || "").split("#")[0].replace(/\/+$/, "").toLowerCase();
@@ -77,8 +70,7 @@
       const ju = normalizeUrl(j.url);
       if (!ju) continue;
       if (cur === ju || cur.startsWith(ju) || ju.startsWith(cur)) return j;
-      const juNoQuery = ju.split("?")[0];
-      if (juNoQuery.length > 18 && curNoQuery === juNoQuery) return j;
+      if (ju.split("?")[0].length > 18 && curNoQuery === ju.split("?")[0]) return j;
       const ghCur = cur.match(/gh_jid=(\d+)/);
       if (ghCur && ju.includes(ghCur[1])) return j;
     }
@@ -92,9 +84,8 @@
     if (findMatchedJob(data)) return true;
     if (JOB_HOST_HINTS.some((h) => host.includes(h) || href.includes(h))) return true;
     if (/(\/jobs?\/|\/careers?\/|\/apply|\/internships?\/|gh_jid=|application)/i.test(href)) return true;
-    const hasFile = Boolean(document.querySelector("input[type='file']"));
-    const hasEmail = Boolean(document.querySelector("input[type='email'], input[name*='email' i]"));
-    return hasFile && hasEmail;
+    return Boolean(document.querySelector("input[type='file']")) &&
+      Boolean(document.querySelector("input[type='email'], input[name*='email' i]"));
   }
 
   function isVisible(el) {
@@ -126,9 +117,7 @@
     if (wrapLbl && wrapLbl.innerText) parts.push(wrapLbl.innerText);
 
     const container =
-      el.closest(
-        "[class*='field' i], [class*='question' i], .select-shell, fieldset, .form-group, [class*='inputWrapper' i], [class*='FormField' i]"
-      ) ||
+      el.closest("[class*='field' i], [class*='question' i], .select-shell, fieldset, .form-group") ||
       el.closest("div[class*='container']")?.parentElement ||
       el.parentElement;
 
@@ -138,15 +127,8 @@
       );
       if (qLbl && qLbl.innerText && qLbl !== el) {
         parts.push(qLbl.innerText);
-      } else {
-        // Check preceding sibling heading/text (common on Stripe, Unstop, and custom forms)
-        let prev = container.previousElementSibling;
-        if (!prev && el.parentElement?.previousElementSibling) prev = el.parentElement.previousElementSibling;
-        if (prev && prev.innerText && prev.innerText.length < 220) {
-          parts.push(prev.innerText);
-        } else if (container.innerText && container.innerText.length < 260) {
-          parts.push(container.innerText.split("\n")[0]);
-        }
+      } else if (container.previousElementSibling?.innerText && container.previousElementSibling.innerText.length < 220) {
+        parts.push(container.previousElementSibling.innerText);
       }
     }
     if (el.getAttribute("aria-label")) parts.push(el.getAttribute("aria-label"));
@@ -192,6 +174,18 @@
     return true;
   }
 
+  function isGradeOrRankQuestion(qLower) {
+    return (
+      qLower.includes("high school") ||
+      qLower.includes("native language") ||
+      qLower.includes("mathematics") ||
+      qLower.includes("gpa") ||
+      qLower.includes("cgpa") ||
+      qLower.includes("sat ") ||
+      qLower.includes("act ")
+    );
+  }
+
   function isSensitiveDemographic(qLower) {
     return (
       qLower.includes("gender") ||
@@ -219,6 +213,9 @@
       return null;
     };
 
+    // Never guess high-school exam rankings or personal academic scores
+    if (isGradeOrRankQuestion(q)) return null;
+
     if (isSensitiveDemographic(q)) {
       if (!allowEeoDecline || q.includes("captcha")) return null;
       return pick("decline to self", "prefer not to say", "do not wish", "not to disclose", "choose not");
@@ -232,11 +229,19 @@
       return pick("computer science", "software engineering", "information technology");
     }
     if (q.includes("phone country")) return pick("india (+91)", "india");
+    if (q.includes("nationality")) return pick("india", "indian", "other");
     if (
       q.includes("country") &&
-      (q.includes("reside") || q.includes("located") || q.includes("live") || q.includes("residence") || q.includes("working in") || q.includes("anticipate"))
+      (q.includes("reside") || q.includes("located") || q.includes("live") || q.includes("residence") || q.includes("work") || q.includes("anticipate"))
     ) {
       return pick("india", "other", "remote");
+    }
+    if (q.includes("how many companies")) return pick("0", "none");
+    if (q.includes("plagiarism") || q.includes("own words") || q.includes("only my own")) {
+      return pick("yes", "i agree", "agree", "accept", "confirm");
+    }
+    if (q.includes("privacy") || q.includes("recruitment privacy") || q.includes("terms")) {
+      return pick("yes", "i agree", "agree", "accept", "acknowledge", "confirm");
     }
     if (q.includes("location preference")) {
       return pick("bengaluru", "bangalore", "india", "remote", "hyderabad", "pune");
@@ -251,12 +256,12 @@
     if (q.includes("whatsapp") || q.includes("text message") || q.includes("sms")) {
       return pick("no", "yes");
     }
-    if (q.includes("willing to relocate") || q.includes("relocate")) return pick("yes");
+    if (q.includes("willing") || q.includes("relocate") || q.includes("commit to this")) return pick("yes");
     if (q.includes("currently enrolled") || q.includes("degree programme") || q.includes("return to") || q.includes("available") || q.includes("confirm")) {
       return pick("yes");
     }
     if (q.includes("graduat") && q.includes("month")) return pick("may", "june");
-    if (q.includes("graduat") || q.includes("passing year")) return pick(PROFILE.gradYear, "2028");
+    if (q.includes("graduat") || q.includes("passing year")) return pick("2028");
     if (q.includes("hear about") || q.includes("source")) {
       return pick("job board", "company website", "website", "linkedin", "other");
     }
@@ -267,7 +272,7 @@
   }
 
   function answerForTextInput(el, labelLower) {
-    if (isSensitiveDemographic(labelLower)) return null;
+    if (isSensitiveDemographic(labelLower) || isGradeOrRankQuestion(labelLower)) return null;
     if (labelLower.includes("search") && !labelLower.includes("location")) return null;
     const type = (el.type || "text").toLowerCase();
 
@@ -289,8 +294,8 @@
     }
     if (labelLower.includes("preferred name")) return PROFILE.firstName;
     if (labelLower.includes("github")) return PROFILE.github;
-    if (labelLower.includes("linkedin")) return PROFILE.linkedin || PROFILE.portfolio;
-    if (labelLower.includes("portfolio") || labelLower.includes("personal website") || labelLower.includes("website")) {
+    // LinkedIn and Portfolio both use Portfolio URL as requested
+    if (labelLower.includes("linkedin") || labelLower.includes("portfolio") || labelLower.includes("website")) {
       return PROFILE.portfolio;
     }
     if (labelLower.includes("school") || labelLower.includes("university") || labelLower.includes("college") || labelLower.includes("institution")) {
@@ -310,12 +315,10 @@
     if (labelLower.includes("location") || labelLower.includes("current address") || labelLower.includes("reside")) {
       return PROFILE.location;
     }
-    if (labelLower.includes("current company") || labelLower.includes("employer") || labelLower.includes("organization")) {
-      return PROFILE.employer || "PSIT, AKTU (Student)";
+    if (labelLower.includes("current or previous employer") || labelLower.includes("current company") || labelLower.includes("employer")) {
+      return PROFILE.employer;
     }
-    if (labelLower.includes("job title") || labelLower.includes("current title")) {
-      return PROFILE.jobTitle || "B.Tech CSE Student / Backend Developer";
-    }
+    if (labelLower.includes("job title") || labelLower.includes("current title")) return PROFILE.jobTitle;
     if (labelLower.includes("years of") && labelLower.includes("experience")) return "0";
     if (labelLower.includes("salary") || labelLower.includes("compensation") || labelLower.includes("expected ctc")) {
       return "Negotiable";
@@ -325,6 +328,40 @@
     }
     if (labelLower.includes("hear about")) return "Company Careers Website";
     if (type === "date" && labelLower.includes("start")) return "2027-05-15";
+    return null;
+  }
+
+  function buildTextareaAnswer(qLabel, coverLetter, state) {
+    const q = (qLabel || "").toLowerCase();
+    // Never invent fake high-school performance justifications
+    if (isGradeOrRankQuestion(q) || q.includes("high school performance") || q.includes("rationale or evidence")) {
+      return null;
+    }
+    if (q.includes("programming languages") || q.includes("kinds of projects")) {
+      return (
+        "My primary languages are Java 21, Python, and SQL (PostgreSQL 17, SQLite). " +
+        "My key projects are a Task Manager REST API (Java 21, Spring Boot, Spring Data JPA, PostgreSQL 17, Docker Compose, Swagger/OpenAPI, 6 JUnit tests) " +
+        "and an Autonomous AI Job Application Agent (Python, SQLite, Groq/Llama 3, Playwright, GitHub Actions)."
+      );
+    }
+    if (q.includes("linux") || q.includes("open source")) {
+      return (
+        "I use Linux (Ubuntu on WSL2) daily for Java 21, Python, Docker Compose, Git, and shell automation, " +
+        "and publish my projects publicly on GitHub (https://github.com/ayush5002466)."
+      );
+    }
+    if (q.includes("degree result") || q.includes("expected result") || q.includes("not yet graduated")) {
+      return "Currently pursuing B.Tech CSE (AI) at PSIT, AKTU (expected graduation: May 2028); final degree result pending graduation.";
+    }
+    if (q.includes("salary") || q.includes("compensation")) return "Open / Negotiable";
+    if (q.includes("deadline") || q.includes("offer")) return "No active offer deadline.";
+
+    // Only place cover letter into an actual cover-letter / motivation / additional-info field, and only once
+    const isCoverField = !q || /cover|why|about yourself|why should you be hired|additional/.test(q);
+    if (isCoverField && !state.usedCover) {
+      state.usedCover = true;
+      return coverLetter;
+    }
     return null;
   }
 
@@ -343,10 +380,7 @@
     for (const inp of fileInputs) {
       if (inp.files && inp.files.length > 0) continue;
       const lbl = getFieldLabel(inp).toLowerCase();
-      // Skip Ashby/Greenhouse top "Autofill from resume" parser inputs and non-resume uploads
-      if (/autofill|parse|import|photo|image|avatar|transcript|marksheet|cover/.test(lbl)) {
-        continue;
-      }
+      if (/autofill|parse|import|photo|image|avatar|transcript|marksheet|cover/.test(lbl)) continue;
       if (attached > 0 && !lbl.includes("resume") && !lbl.includes("cv")) continue;
       try {
         const dt = new DataTransfer();
@@ -367,9 +401,7 @@
       const curText = (sel.options[sel.selectedIndex]?.text || "").trim();
       if (sel.value && !/^(select|choose|--)/i.test(curText)) continue;
       const label = getFieldLabel(sel);
-      const opts = Array.from(sel.options)
-        .filter((o) => !o.disabled && o.value)
-        .map((o) => o.text.trim());
+      const opts = Array.from(sel.options).filter((o) => !o.disabled && o.value).map((o) => o.text.trim());
       if (!opts.length) continue;
       const choice = chooseOptionText(label, opts, sel.required);
       if (!choice) continue;
@@ -379,7 +411,20 @@
     return count;
   }
 
+  function realOptionsFrom(selector, beforeSet) {
+    const all = Array.from(document.querySelectorAll(selector)).filter((el) => {
+      if (!isVisible(el)) return false;
+      const txt = (el.innerText || "").trim().toLowerCase();
+      return txt && !/^(no options|loading|type to search)/.test(txt);
+    });
+    const fresh = all.filter((el) => !beforeSet.has(el));
+    return fresh.length ? fresh : all;
+  }
+
   async function openAndPickCustomSelect(trigger, label) {
+    const q = label.toLowerCase();
+    if (isGradeOrRankQuestion(q)) return false;
+
     const optSelector =
       "div[role='option'], li[role='option'], [role='listbox'] [role='option'], [role='listbox'] li, [id*='react-select'][id*='option'], [class*='select__option' i]";
     const beforeSet = new Set(Array.from(document.querySelectorAll(optSelector)).filter(isVisible));
@@ -392,27 +437,30 @@
     }
     await new Promise((r) => setTimeout(r, 320));
 
-    let candidates = Array.from(document.querySelectorAll(optSelector)).filter(
-      (el) => isVisible(el) && !beforeSet.has(el)
-    );
-    if (!candidates.length) {
-      candidates = Array.from(document.querySelectorAll(optSelector)).filter(isVisible);
-    }
-
+    let candidates = realOptionsFrom(optSelector, beforeSet);
     if (!candidates.length) {
       const control = trigger.closest("[class*='control' i]") || trigger.closest(".select-shell") || trigger;
       clickLikeHuman(control);
       await new Promise((r) => setTimeout(r, 320));
-      candidates = Array.from(document.querySelectorAll(optSelector)).filter(isVisible);
+      candidates = realOptionsFrom(optSelector, beforeSet);
     }
 
+    // For searchable inputs (School, Discipline, Country, Nationality, Location), type query to load async options
     if (!candidates.length && trigger.tagName === "INPUT") {
-      const q = label.toLowerCase();
-      const query = q.includes("location") ? "Kanpur, India" : q.includes("country") ? "India" : q.includes("school") ? "Pranveer" : "";
-      if (query) {
+      const queries = q.includes("school")
+        ? ["Pranveer", "Other"]
+        : q.includes("discipline")
+        ? ["Computer Science"]
+        : q.includes("country") || q.includes("nationality")
+        ? ["India", "Other"]
+        : q.includes("location")
+        ? ["Kanpur, India"]
+        : [];
+      for (const query of queries) {
         setNativeValue(trigger, query);
-        await new Promise((r) => setTimeout(r, 650));
-        candidates = Array.from(document.querySelectorAll(optSelector)).filter(isVisible);
+        await new Promise((r) => setTimeout(r, 550));
+        candidates = realOptionsFrom(optSelector, beforeSet);
+        if (candidates.length) break;
       }
     }
 
@@ -420,8 +468,8 @@
 
     const texts = candidates.map((o) => (o.innerText || "").trim()).filter(Boolean);
     let choice = chooseOptionText(label, texts, true);
-    if (!choice && label.toLowerCase().includes("location") && candidates.length > 0) {
-      choice = texts.find((t) => t.toLowerCase().includes("india") || t.toLowerCase().includes("kanpur")) || texts[0];
+    if (!choice && q.includes("location") && candidates.length > 0) {
+      choice = texts.find((t) => /india|kanpur/i.test(t)) || texts[0];
     }
 
     const target = choice ? candidates.find((o) => (o.innerText || "").trim() === choice) : null;
@@ -448,13 +496,9 @@
         triggers.push(el);
       }
     }
-
-    // Fallback for custom React dropdown buttons/divs displaying "Select..." without ARIA attributes
     for (const el of document.querySelectorAll("button, div[role='button'], div[tabindex='0']")) {
-      if (seen.has(el) || !isVisible(el)) continue;
-      if (hostEl && hostEl.contains(el)) continue;
-      const txt = (el.innerText || "").trim();
-      if (/^(select\.\.\.|select an option|choose\.\.\.|-- select --)$/i.test(txt)) {
+      if (seen.has(el) || !isVisible(el) || (hostEl && hostEl.contains(el))) continue;
+      if (/^(select\.\.\.|select an option|choose\.\.\.|-- select --)$/i.test((el.innerText || "").trim())) {
         seen.add(el);
         triggers.push(el);
       }
@@ -496,22 +540,18 @@
         }
       }
 
-      // Ashby / Unstop Yes/No toggle button pairs
       const ynBtns = Array.from(grp.querySelectorAll("button")).filter((b) =>
         ["yes", "no"].includes((b.innerText || "").trim().toLowerCase())
       );
       if (ynBtns.length === 2) {
-        const alreadyActive = ynBtns.some((b) => b.getAttribute("aria-pressed") === "true" || /selected|active/i.test(b.className || ""));
-        if (!alreadyActive) {
+        const active = ynBtns.some((b) => b.getAttribute("aria-pressed") === "true" || /selected|active/i.test(b.className || ""));
+        if (!active) {
           const gLabel = getFieldLabel(grp) || grp.innerText || "";
-          const optLabels = ynBtns.map((b) => (b.innerText || "").trim());
-          const choice = chooseOptionText(gLabel, optLabels, false);
-          if (choice) {
-            const btn = ynBtns.find((b) => (b.innerText || "").trim() === choice);
-            if (btn) {
-              clickLikeHuman(btn);
-              count++;
-            }
+          const choice = chooseOptionText(gLabel, ynBtns.map((b) => (b.innerText || "").trim()), false);
+          const btn = choice && ynBtns.find((b) => (b.innerText || "").trim() === choice);
+          if (btn) {
+            clickLikeHuman(btn);
+            count++;
           }
         }
       }
@@ -527,8 +567,9 @@
       const boxes = Array.from(grp.querySelectorAll("input[type='checkbox']"));
       if (!boxes.length || boxes.some((b) => b.checked)) continue;
       const gText = (grp.innerText || "").toLowerCase();
-      const isReq = gText.includes("*") || /acknowledge|confirm|privacy|consent|agree|terms/.test(gText);
-      if (!isReq) continue;
+      if (!gText.includes("*") && !/acknowledge|confirm|privacy|consent|agree|terms|most excited|kinds of projects/.test(gText)) {
+        continue;
+      }
       if (boxes.length === 1) {
         clickLikeHuman(boxes[0]);
         if (!boxes[0].checked) {
@@ -539,14 +580,21 @@
         continue;
       }
       if (gText.includes("country")) {
-        const indiaBox = boxes.find((b) => {
-          const l = getFieldLabel(b).toLowerCase();
-          return l.includes("india") || l.includes("remote");
-        });
-        if (indiaBox) {
-          clickLikeHuman(indiaBox);
+        const match = boxes.find((b) => /india|remote/i.test(getFieldLabel(b)));
+        if (match) {
+          clickLikeHuman(match);
           count++;
         }
+      } else if (/kinds of projects|most excited|profile type/.test(gText)) {
+        let checked = 0;
+        for (const b of boxes) {
+          if (/server|cloud|performance|backend|api/i.test(getFieldLabel(b))) {
+            clickLikeHuman(b);
+            checked++;
+            if (checked >= 3) break;
+          }
+        }
+        count += checked;
       } else if (/cohort|term|available|start/.test(gText)) {
         const match = boxes.find((b) => /2028|summer|may|june/i.test(getFieldLabel(b)));
         if (match) {
@@ -558,66 +606,16 @@
     return count;
   }
 
-  function buildTextareaAnswer(qLabel, coverLetter) {
-    const q = (qLabel || "").toLowerCase();
-    if (q.includes("salary") || q.includes("compensation")) return "Open / Negotiable";
-    if (q.includes("deadline") || q.includes("offer")) return "No active offer deadline.";
-    if (coverLetter && (q.includes("cover") || q.includes("why") || q.includes("about") || q.includes("hire") || q.includes("project") || q.includes("additional") || !q)) {
-      return coverLetter;
-    }
-    return PROFILE.defaultCoverLetter;
-  }
-
-  function highlightMissingRequired() {
-    let missing = 0;
-    // Clear previous highlights
-    for (const old of document.querySelectorAll("[data-ja-missing='1']")) {
-      old.style.outline = "";
-      old.removeAttribute("data-ja-missing");
-    }
-
-    for (const el of document.querySelectorAll("input, select, textarea")) {
-      if (!isVisible(el)) continue;
-      if (hostEl && hostEl.contains(el)) continue;
-      const t = (el.type || "").toLowerCase();
-      if (["hidden", "submit", "button", "checkbox", "radio"].includes(t)) continue;
-      const container = el.closest("[class*='field' i], [class*='question' i], fieldset");
-      const req =
-        el.required ||
-        el.getAttribute("aria-required") === "true" ||
-        (container && (container.innerText || "").includes("*"));
-      if (!req) continue;
-
-      const isEmpty =
-        t === "file"
-          ? !(el.files && el.files.length > 0)
-          : el.getAttribute("role") === "combobox"
-          ? /^(select\b|choose\b|$)/i.test((el.closest("[class*='control' i]")?.innerText || el.value || "").trim())
-          : !(el.value || "").trim();
-
-      if (isEmpty) {
-        const box = el.closest("[class*='control' i]") || el;
-        box.style.outline = "2px solid #f59e0b";
-        box.setAttribute("data-ja-missing", "1");
-        missing++;
-      }
-    }
-    return missing;
-  }
-
   async function autofillCurrentDocument(coverLetterOverride = null) {
     const coverLetter = coverLetterOverride || lastMatchedJob?.cover_letter || PROFILE.defaultCoverLetter;
     let filled = 0;
 
     for (const inp of document.querySelectorAll("input")) {
-      if (!isVisible(inp)) continue;
-      if (hostEl && hostEl.contains(inp)) continue;
+      if (!isVisible(inp) || (hostEl && hostEl.contains(inp))) continue;
       const t = (inp.type || "text").toLowerCase();
       if (["hidden", "file", "checkbox", "radio", "submit", "button"].includes(t)) continue;
-      if (inp.getAttribute("role") === "combobox") continue;
-      if ((inp.value || "").trim()) continue;
-      const lbl = getFieldLabel(inp).toLowerCase();
-      const val = answerForTextInput(inp, lbl);
+      if (inp.getAttribute("role") === "combobox" || (inp.value || "").trim()) continue;
+      const val = answerForTextInput(inp, getFieldLabel(inp).toLowerCase());
       if (val && setNativeValue(inp, val)) filled++;
     }
 
@@ -626,52 +624,44 @@
     filled += fillRadiosAndButtons();
     filled += fillCheckboxes();
 
+    const taState = { usedCover: false };
     for (const ta of document.querySelectorAll("textarea")) {
-      if (!isVisible(ta)) continue;
-      if ((ta.value || "").trim()) continue;
+      if (!isVisible(ta) || (ta.value || "").trim()) continue;
       const qLabel = getFieldLabel(ta);
       if (isSensitiveDemographic(qLabel.toLowerCase())) continue;
-      const ans = buildTextareaAnswer(qLabel, coverLetter);
+      const ans = buildTextareaAnswer(qLabel, coverLetter, taState);
       if (ans && setNativeValue(ta, ans)) filled++;
     }
 
     const resumes = await attachResumeFiles();
-    const missing = highlightMissingRequired();
-    return { filled, resumes, missing };
+    return { filled, resumes };
   }
 
-  function renderStatusMessage(filled, resumes, missing) {
-    const parts = [];
-    if (filled > 0) parts.push(`Filled ${filled} fields`);
-    if (resumes > 0) parts.push("Resume PDF attached");
-    if (missing > 0) parts.push(`${missing} required field${missing === 1 ? "" : "s"} highlighted in amber`);
-    if (!parts.length) return "All detectable fields are already filled.";
-    return parts.join(" · ");
-  }
-
-  let totalMissingThisRun = 0;
+  let totalFilledThisRun = 0;
+  let totalResumesThisRun = 0;
 
   async function runAutofillEverywhere() {
     totalFilledThisRun = 0;
     totalResumesThisRun = 0;
-    totalMissingThisRun = 0;
-    updateDrawerStatus("Filling application fields & dropdowns...");
+    updateDrawerStatus("Filling application fields...");
     const res = await autofillCurrentDocument();
     totalFilledThisRun += res.filled;
     totalResumesThisRun += res.resumes;
-    totalMissingThisRun += res.missing;
 
     for (const frame of document.querySelectorAll("iframe")) {
       try {
         frame.contentWindow?.postMessage(
-          { type: "JOB_AGENT_FILL", coverLetter: lastMatchedJob?.cover_letter || PROFILE.defaultCoverLetter, profile: PROFILE },
+          { type: "JOB_AGENT_FILL", coverLetter: lastMatchedJob?.cover_letter || PROFILE.defaultCoverLetter },
           "*"
         );
       } catch (_) {}
     }
 
     setTimeout(() => {
-      updateDrawerStatus(renderStatusMessage(totalFilledThisRun, totalResumesThisRun, totalMissingThisRun));
+      const msg = [];
+      if (totalFilledThisRun > 0) msg.push(`Filled ${totalFilledThisRun} fields`);
+      if (totalResumesThisRun > 0) msg.push("Resume PDF attached");
+      updateDrawerStatus(msg.length ? `${msg.join(" · ")}. Review & complete remaining fields.` : "Ready — review fields and fill any personal scores yourself.");
     }, 550);
   }
 
@@ -691,51 +681,8 @@
     });
   }
 
-  function makeDraggable(rootEl, handleEl, onShortClick = null) {
-    let startX = 0;
-    let startY = 0;
-    let origRight = 24;
-    let origBottom = 24;
-    let moved = false;
-
-    handleEl.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      moved = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      origRight = parseFloat(rootEl.style.right || "24");
-      origBottom = parseFloat(rootEl.style.bottom || "24");
-
-      const onMove = (ev) => {
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
-        if (!moved) return;
-        rootEl.style.right = `${Math.max(8, Math.min(window.innerWidth - 64, origRight - dx))}px`;
-        rootEl.style.bottom = `${Math.max(8, Math.min(window.innerHeight - 64, origBottom - dy))}px`;
-      };
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        if (!moved && onShortClick) onShortClick();
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-    });
-  }
-
-  function refreshDrawerCounts() {
-    if (!shadow || !cachedJobsData?.counts) return;
-    const c = cachedJobsData.counts;
-    const el = shadow.getElementById("ja-counts");
-    if (el) {
-      el.innerHTML = `<span>Apply: ${c.apply_yourself ?? "-"}</span><span>Queue: ${c.auto_queue ?? "-"}</span><span>CAPTCHA: ${c.needs_captcha ?? "-"}</span><span>Sent: ${c.submitted ?? "-"}</span>`;
-    }
-  }
-
   function renderWidget(forceShow = false) {
-    if (window !== window.top) return;
-    if (hostEl) return;
+    if (window !== window.top || hostEl) return;
     if (!forceShow && !isJobOrFormPage(cachedJobsData)) return;
 
     lastMatchedJob = findMatchedJob(cachedJobsData);
@@ -745,78 +692,62 @@
     shadow = hostEl.attachShadow({ mode: "open" });
 
     const iconUrl = chrome.runtime.getURL("icons/icon48.png");
-    const counts = cachedJobsData?.counts || {};
     const jobBadge = lastMatchedJob
       ? `${lastMatchedJob.company} · ${lastMatchedJob.title.slice(0, 34)}`
-      : "AI Job Agent Ready (Drag logo to move)";
+      : "AI Job Agent";
     const coverText = lastMatchedJob?.cover_letter || PROFILE.defaultCoverLetter;
 
     shadow.innerHTML = `
       <style>
         .ja-wrap { display:flex; flex-direction:column; align-items:flex-end; gap:10px; }
         .ja-card {
-          display:none; width:308px; background:#0f172a; color:#f8fafc;
+          display:none; width:275px; background:#0f172a; color:#f8fafc;
           border:1px solid rgba(56,189,248,0.4); border-radius:14px;
-          box-shadow:0 16px 40px rgba(0,0,0,0.5); padding:13px; font-size:12.5px;
+          box-shadow:0 16px 40px rgba(0,0,0,0.45); padding:12px; font-size:12px;
         }
         .ja-card.open { display:block; }
-        .ja-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; cursor:grab; }
-        .ja-title { font-weight:700; font-size:13.5px; color:#38bdf8; }
-        .ja-close { background:none; border:none; color:#94a3b8; cursor:pointer; font-size:17px; line-height:1; padding:0 4px; }
-        .ja-job { font-size:11.5px; color:#cbd5e1; margin-bottom:8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .ja-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+        .ja-title { font-weight:700; font-size:13px; color:#38bdf8; }
+        .ja-close { background:none; border:none; color:#94a3b8; cursor:pointer; font-size:17px; line-height:1; }
+        .ja-job { font-size:11px; color:#cbd5e1; margin-bottom:7px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
         .ja-status {
-          background:rgba(30,41,59,0.95); border-left:3px solid #22c55e; padding:7px 9px;
-          border-radius:6px; font-size:11.5px; color:#e2e8f0; margin-bottom:8px; line-height:1.35;
+          background:rgba(30,41,59,0.95); border-left:3px solid #22c55e; padding:6px 8px;
+          border-radius:6px; font-size:11.5px; color:#e2e8f0; margin-bottom:9px; line-height:1.35;
         }
-        .ja-note { font-size:11px; color:#fbbf24; margin-bottom:9px; line-height:1.35; }
         .ja-primary {
           width:100%; background:linear-gradient(135deg,#4f46e5,#06b6d4); color:#fff; border:none;
-          border-radius:9px; padding:9px 12px; font-weight:700; font-size:12.5px; cursor:pointer; margin-bottom:8px;
+          border-radius:8px; padding:8px; font-weight:700; font-size:12px; cursor:pointer; margin-bottom:8px;
         }
-        .ja-primary:hover { filter:brightness(1.08); }
-        .ja-grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:5px; }
+        .ja-grid { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
         .ja-copy {
-          background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:7px;
-          padding:5px 4px; font-size:10.5px; cursor:pointer; text-align:center;
+          background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:6px;
+          padding:5px; font-size:10.5px; cursor:pointer; text-align:center;
         }
-        .ja-copy:hover { border-color:#38bdf8; color:#fff; }
-        .ja-counts { margin-top:8px; padding-top:7px; border-top:1px solid #1e293b; font-size:10.5px; color:#94a3b8; display:flex; justify-content:space-between; }
         .ja-fab {
-          width:52px; height:52px; border-radius:9999px; border:2px solid rgba(255,255,255,0.85);
+          width:50px; height:50px; border-radius:9999px; border:2px solid rgba(255,255,255,0.85);
           background:linear-gradient(135deg,#4f46e5,#06b6d4); box-shadow:0 8px 24px rgba(15,23,42,0.5);
           cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0;
-          transition:transform 0.15s ease; user-select:none;
         }
-        .ja-fab:hover { transform:scale(1.07); }
-        .ja-fab img { width:34px; height:34px; border-radius:50%; pointer-events:none; }
+        .ja-fab img { width:32px; height:32px; border-radius:50%; pointer-events:none; }
       </style>
       <div class="ja-wrap">
         <div class="ja-card" id="ja-card">
-          <div class="ja-head" id="ja-drag-head">
-            <span class="ja-title">Job Agent Assistant</span>
-            <button class="ja-close" id="ja-close" title="Minimize">×</button>
+          <div class="ja-head">
+            <span class="ja-title">Job Agent</span>
+            <button class="ja-close" id="ja-close" title="Close">×</button>
           </div>
           <div class="ja-job" id="ja-job-title"></div>
-          <div class="ja-status" id="ja-status">Click Fill below to populate fields & attach resume.</div>
-          <div class="ja-note">Any remaining required fields turn amber. Verify, solve CAPTCHA/OTP yourself, and Submit.</div>
-          <button class="ja-primary" id="ja-fill-btn">Fill / Re-Fill Form & Attach PDF</button>
+          <div class="ja-status" id="ja-status">Click Fill to complete form & attach PDF.</div>
+          <button class="ja-primary" id="ja-fill-btn">Fill Form & Attach Resume</button>
           <div class="ja-grid">
-            <button class="ja-copy" id="cp-email">Email</button>
-            <button class="ja-copy" id="cp-phone">Phone</button>
-            <button class="ja-copy" id="cp-loc">Location</button>
-            <button class="ja-copy" id="cp-github">GitHub</button>
-            <button class="ja-copy" id="cp-portfolio">Portfolio</button>
-            <button class="ja-copy" id="cp-linkedin">LinkedIn</button>
-            <button class="ja-copy" id="cp-cover" style="grid-column:span 3;">Copy Tailored Cover Letter</button>
-          </div>
-          <div class="ja-counts" id="ja-counts">
-            <span>Apply: ${counts.apply_yourself ?? "-"}</span>
-            <span>Queue: ${counts.auto_queue ?? "-"}</span>
-            <span>CAPTCHA: ${counts.needs_captcha ?? "-"}</span>
-            <span>Sent: ${counts.submitted ?? "-"}</span>
+            <button class="ja-copy" id="cp-email">Copy Email</button>
+            <button class="ja-copy" id="cp-phone">Copy Phone</button>
+            <button class="ja-copy" id="cp-portfolio">Portfolio / LinkedIn</button>
+            <button class="ja-copy" id="cp-github">Copy GitHub</button>
+            <button class="ja-copy" id="cp-cover" style="grid-column:span 2;">Copy Cover Letter</button>
           </div>
         </div>
-        <button class="ja-fab" id="ja-fab" title="Click to Auto-Fill (or drag to move)">
+        <button class="ja-fab" id="ja-fab" title="Click to Auto-Fill Form">
           <img src="${iconUrl}" alt="Job Agent" />
         </button>
       </div>
@@ -831,66 +762,52 @@
     document.documentElement.appendChild(hostEl);
 
     const card = shadow.getElementById("ja-card");
-    const fab = shadow.getElementById("ja-fab");
-    makeDraggable(hostEl, fab, async () => {
+    shadow.getElementById("ja-fab").addEventListener("click", async () => {
       card.classList.add("open");
       await runAutofillEverywhere();
     });
-    makeDraggable(hostEl, shadow.getElementById("ja-drag-head"));
-
     shadow.getElementById("ja-close").addEventListener("click", () => card.classList.remove("open"));
     shadow.getElementById("ja-fill-btn").addEventListener("click", runAutofillEverywhere);
     shadow.getElementById("cp-email").addEventListener("click", (e) => copyValue(PROFILE.email, e.target));
     shadow.getElementById("cp-phone").addEventListener("click", (e) => copyValue(PROFILE.phone, e.target));
-    shadow.getElementById("cp-loc").addEventListener("click", (e) => copyValue(PROFILE.location, e.target));
-    shadow.getElementById("cp-github").addEventListener("click", (e) => copyValue(PROFILE.github, e.target));
     shadow.getElementById("cp-portfolio").addEventListener("click", (e) => copyValue(PROFILE.portfolio, e.target));
-    shadow.getElementById("cp-linkedin").addEventListener("click", (e) => copyValue(PROFILE.linkedin || PROFILE.portfolio, e.target));
+    shadow.getElementById("cp-github").addEventListener("click", (e) => copyValue(PROFILE.github, e.target));
     shadow.getElementById("cp-cover").addEventListener("click", (e) => copyValue(coverText, e.target));
   }
 
   window.addEventListener("message", async (event) => {
     if (event.data?.type === "JOB_AGENT_FILL") {
-      if (event.data.profile) PROFILE = { ...PROFILE, ...event.data.profile };
       const res = await autofillCurrentDocument(event.data.coverLetter || null);
       try {
-        window.top.postMessage(
-          { type: "JOB_AGENT_FILL_RESULT", filled: res.filled, resumes: res.resumes, missing: res.missing },
-          "*"
-        );
+        window.top.postMessage({ type: "JOB_AGENT_FILL_RESULT", filled: res.filled, resumes: res.resumes }, "*");
       } catch (_) {}
     } else if (window === window.top && event.data?.type === "JOB_AGENT_FILL_RESULT") {
       totalFilledThisRun += Number(event.data.filled || 0);
       totalResumesThisRun += Number(event.data.resumes || 0);
-      totalMissingThisRun += Number(event.data.missing || 0);
-      updateDrawerStatus(renderStatusMessage(totalFilledThisRun, totalResumesThisRun, totalMissingThisRun));
+      const msg = [];
+      if (totalFilledThisRun > 0) msg.push(`Filled ${totalFilledThisRun} fields`);
+      if (totalResumesThisRun > 0) msg.push("Resume PDF attached");
+      if (msg.length) updateDrawerStatus(`${msg.join(" · ")}. Review & complete remaining fields.`);
     }
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === "TRIGGER_FILL_FROM_POPUP") {
-      chrome.runtime.sendMessage({ type: "GET_PROFILE" }, (pResp) => {
-        if (pResp?.ok && pResp.profile) PROFILE = pResp.profile;
-        renderWidget(true);
-        if (window === window.top && shadow) {
-          shadow.getElementById("ja-card")?.classList.add("open");
-          runAutofillEverywhere().then(() => sendResponse({ ok: true }));
-        } else {
-          autofillCurrentDocument().then(() => sendResponse({ ok: true }));
-        }
-      });
+      renderWidget(true);
+      if (window === window.top && shadow) {
+        shadow.getElementById("ja-card")?.classList.add("open");
+        runAutofillEverywhere().then(() => sendResponse({ ok: true }));
+      } else {
+        autofillCurrentDocument().then(() => sendResponse({ ok: true }));
+      }
       return true;
     }
   });
 
   function init() {
-    chrome.runtime.sendMessage({ type: "GET_PROFILE" }, (pResp) => {
-      if (pResp?.ok && pResp.profile) PROFILE = pResp.profile;
-    });
     chrome.runtime.sendMessage({ type: "GET_JOB_DATA" }, (resp) => {
       if (resp?.ok) cachedJobsData = resp.data;
       renderWidget(false);
-      refreshDrawerCounts();
     });
     setTimeout(() => renderWidget(false), 1200);
   }
