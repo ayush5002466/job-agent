@@ -41,12 +41,12 @@ def cleanup_ineligible():
         con.commit()
         print(f"🧹 Cleaned {removed} ineligible/CAPTCHA/non-India jobs from queue.")
 
-    # Re-queue first/second-attempt Stripe failures once after form & checkbox fixes.
+    # Re-queue first/second-attempt Stripe failures once after form, checkbox & GMAIL_USER fixes.
     cur = con.execute(
         """UPDATE applications
            SET status='AWAITING_APPROVAL', updated_at=CURRENT_TIMESTAMP
            WHERE company='Stripe'
-             AND status='UNKNOWN'
+             AND status IN ('UNKNOWN', 'FAILED_OTP')
              AND COALESCE(attempt, 0) <= 3"""
     )
     if cur.rowcount:
