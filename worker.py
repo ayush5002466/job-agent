@@ -1,19 +1,112 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import re
 import subprocess
+import requests
 import answer
 import discover
 import score
 from db import get_db, update_status
-from job_utils import FOREIGN_ONSITE_RE, INDIA_OR_GLOBAL_LOC_RE, is_eligible_location, is_relevant_title
+from job_utils import (
+    FOREIGN_ONSITE_RE,
+    INDIA_OR_GLOBAL_LOC_RE,
+    is_eligible_location,
+    is_relevant_title,
+    is_suspicious_or_unpaid,
+)
+
+
+def _check_unstop_live(row) -> tuple[str, str]:
+    """Return (job_id, rejection_reason) if an Unstop listing is closed, expired, or unpaid."""
+    jid = row["job_id"]
+    oid = jid.replace("unstop_", "")
+    try:
+        r = requests.get(
+            f"https://unstop.com/api/public/competition/{oid}",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=6,
+        )
+        if r.status_code in (404, 410):
+            return jid, "Removed dead Unstop listing (HTTP 404)."
+        if r.status_code != 200:
+            return jid, ""
+        comp = (r.json().get("data") or {}).get("competition") or {}
+        if (comp.get("status") or "").upper() != "LIVE" or int(comp.get("regn_open") or 0) != 1:
+            return jid, f"Closed on Unstop (status={comp.get('status')})."
+        end_str = comp.get("end_date") or ""
+        if end_str:
+            try:
+                end_dt = datetime.fromisoformat(str(end_str).replace("Z", "+00:00"))
+                if end_dt.tzinfo is None:
+                    end_dt = end_dt.replace(tzinfo=timezone.utc)
+                if end_dt < datetime.now(timezone.utc):
+                    return jid, "Expired deadline on Unstop."
+            except ValueError:
+                pass
+        jd = comp.get("jobDetail") or {}
+        if (jd.get("paid_unpaid") or comp.get("paid_unpaid") or "").strip().lower() == "unpaid":
+            return jid, "Excluded unpaid Unstop listing."
+    except Exception:
+        pass
+    return jid, ""
+
+
+def _check_portal_live(row) -> tuple[str, str]:
+    """Return (job_id, rejection_reason) if an Internshala or JobSpy link is closed, 404, or unpaid."""
+    jid = row["job_id"]
+    url = row["url"] or ""
+    if not url:
+        return jid, "Missing URL."
+    try:
+        r = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            timeout=6,
+            allow_redirects=True,
+        )
+        if r.status_code in (404, 410):
+            return jid, f"Removed dead listing (HTTP {r.status_code})."
+        if r.status_code != 200:
+            return jid, ""
+        text = r.text
+        low = text.lower()
+        if jid.startswith("internshala_"):
+            if (
+                "no longer accepting" in low
+                or "this internship has been closed" in low
+                or (r.url.rstrip("/") != url.rstrip("/") and "/internships/" in r.url)
+            ):
+                return jid, "Closed on Internshala."
+            stip_m = re.search(r'<div[^>]*stipend_container[^>]*>(.*?)</div>\s*</div>', text, re.S) or re.search(
+                r'class=["\']stipend["\'][^>]*>(.*?)</span>', text, re.S
+            )
+            if stip_m and re.search(r"\bunpaid\b", stip_m.group(0), re.I):
+                return jid, "Excluded unpaid Internshala listing."
+        elif jid.startswith("jobspy_"):
+            if (
+                "no longer accepting applications" in low
+                or "this job has expired" in low
+                or is_suspicious_or_unpaid(row["title"] or "", row["company"] or "", low[:6000])
+            ):
+                return jid, "Expired or unpaid listing."
+    except Exception:
+        pass
+    return jid, ""
 
 
 def cleanup_ineligible():
-    """Reject existing queue items that are US/UK/EU-only, non-tech, or CAPTCHA-only Lever links."""
+    """Reject closed, fake, unpaid, WeWorkRemotely, duplicate, foreign, or Lever listings."""
     con = get_db()
     rows = con.execute(
-        "SELECT job_id, title, url, description FROM applications WHERE status IN ('DISCOVERED', 'ERROR', 'SCORED', 'AWAITING_APPROVAL')"
+        """SELECT job_id, company, title, url, description
+           FROM applications
+           WHERE status IN ('DISCOVERED', 'ERROR', 'SCORED', 'DRAFTED', 'AWAITING_APPROVAL', 'APPLY_ON_SITE', 'UNKNOWN', 'UNSUPPORTED_FORM')"""
     ).fetchall()
     removed = 0
+    seen_portal_keys = set()
     for r in rows:
+        jid = r["job_id"]
+        company = r["company"] or ""
         title = r["title"] or ""
         url = r["url"] or ""
         desc = r["description"] or ""
@@ -22,36 +115,103 @@ def cleanup_ineligible():
             loc_hint = desc[len("[Location: "):desc.index("]")]
 
         reason = ""
-        if "jobs.lever.co" in url.lower():
+        if jid.startswith("wwr_") or "weworkremotely.com" in url.lower():
+            reason = "Removed WeWorkRemotely listing."
+        elif "jobs.lever.co" in url.lower():
             reason = "Skipped Lever board (gated by hCaptcha)."
+        elif is_suspicious_or_unpaid(title, company, desc):
+            reason = "Excluded unpaid, fee-charging, or known spam listing."
         elif not is_relevant_title(title):
             reason = "Excluded by updated title eligibility rules."
         elif loc_hint and not is_eligible_location(loc_hint, title=title):
             reason = f"Excluded by location filter ({loc_hint})."
         elif FOREIGN_ONSITE_RE.search(title) and not INDIA_OR_GLOBAL_LOC_RE.search(title):
             reason = "Excluded US/UK/EU-specific role title."
+        elif jid.startswith(("jobspy_", "unstop_", "internshala_")):
+            pkey = (company.strip().lower(), title.strip().lower())
+            if pkey in seen_portal_keys:
+                reason = "Removed duplicate company/title spam listing."
+            else:
+                seen_portal_keys.add(pkey)
 
         if reason:
             con.execute(
                 "UPDATE applications SET status='REJECTED', score=10, rationale=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
-                (reason, r["job_id"]),
+                (reason, jid),
             )
             removed += 1
+
+    # Purge Stripe jobs whose live Greenhouse API location is non-India / non-remote-global.
+    try:
+        sr = requests.get("https://boards-api.greenhouse.io/v1/boards/stripe/jobs", timeout=8)
+        if sr.status_code == 200:
+            smap = {str(j["id"]): (j.get("title", ""), (j.get("location") or {}).get("name", "")) for j in sr.json().get("jobs", [])}
+            stripe_rows = con.execute(
+                "SELECT job_id, title FROM applications WHERE company='Stripe' AND status IN ('AWAITING_APPROVAL', 'UNKNOWN', 'FAILED_SUBMIT', 'FAILED_OTP')"
+            ).fetchall()
+            for sr_row in stripe_rows:
+                sid = sr_row["job_id"].replace("gh_stripe_", "")
+                if sid not in smap:
+                    con.execute(
+                        "UPDATE applications SET status='REJECTED', score=10, rationale='Closed on Stripe Greenhouse board.', updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+                        (sr_row["job_id"],),
+                    )
+                    removed += 1
+                else:
+                    api_title, api_loc = smap[sid]
+                    if not is_eligible_location(api_loc, title=api_title):
+                        con.execute(
+                            "UPDATE applications SET status='REJECTED', score=10, rationale=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+                            (f"Excluded non-India Stripe role ({api_loc}).", sr_row["job_id"]),
+                        )
+                        removed += 1
+    except Exception:
+        pass
+
+    # Verify live status/stipend on active APPLY_ON_SITE portal links (Unstop, Internshala, JobSpy).
+    portal_check_rows = con.execute(
+        """SELECT job_id, company, title, url
+           FROM applications
+           WHERE status='APPLY_ON_SITE'
+             AND (job_id LIKE 'unstop_%' OR job_id LIKE 'internshala_%' OR job_id LIKE 'jobspy_%')"""
+    ).fetchall()
+    unstop_rows = [r for r in portal_check_rows if r["job_id"].startswith("unstop_")]
+    other_portal_rows = [r for r in portal_check_rows if not r["job_id"].startswith("unstop_")]
+    if unstop_rows:
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            for jid, rsn in ex.map(_check_unstop_live, unstop_rows):
+                if rsn:
+                    con.execute(
+                        "UPDATE applications SET status='REJECTED', score=10, rationale=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+                        (rsn, jid),
+                    )
+                    removed += 1
+    if other_portal_rows:
+        with ThreadPoolExecutor(max_workers=10) as ex:
+            for jid, rsn in ex.map(_check_portal_live, other_portal_rows):
+                if rsn:
+                    con.execute(
+                        "UPDATE applications SET status='REJECTED', score=10, rationale=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+                        (rsn, jid),
+                    )
+                    removed += 1
+
     if removed:
         con.commit()
-        print(f"🧹 Cleaned {removed} ineligible/CAPTCHA/non-India jobs from queue.")
+        print(f"🧹 Cleaned {removed} closed/unpaid/fake/foreign/duplicate jobs.")
 
-    # Re-queue first/second-attempt Stripe failures once after form, checkbox & GMAIL_USER fixes.
+    # Re-queue India Stripe jobs (UNKNOWN/FAILED_OTP/FAILED_SUBMIT) and job-boards.greenhouse.io UNSUPPORTED_FORM jobs once with updated Remix selector fixes.
     cur = con.execute(
         """UPDATE applications
            SET status='AWAITING_APPROVAL', updated_at=CURRENT_TIMESTAMP
-           WHERE company='Stripe'
-             AND status IN ('UNKNOWN', 'FAILED_OTP')
-             AND COALESCE(attempt, 0) <= 3"""
+           WHERE (
+               (company='Stripe' AND status IN ('UNKNOWN', 'FAILED_OTP', 'FAILED_SUBMIT') AND COALESCE(attempt, 0) <= 4)
+               OR (url LIKE '%job-boards.greenhouse.io%' AND status='UNSUPPORTED_FORM' AND COALESCE(attempt, 0) <= 1 AND COALESCE(score, 0) >= 60)
+           )"""
     )
     if cur.rowcount:
         con.commit()
-        print(f"🔁 Re-queued {cur.rowcount} Stripe roles for retry with updated form & OTP solver.")
+        print(f"🔁 Re-queued {cur.rowcount} Greenhouse/Stripe jobs for updated Remix form solver.")
 
     # Move manual-portal jobs out of UNSUPPORTED_FORM / AWAITING_APPROVAL into APPLY_ON_SITE for easy manual applying.
     portal_rows = con.execute(

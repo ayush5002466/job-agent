@@ -1,5 +1,6 @@
+from datetime import datetime, timezone
 import html
-import xml.etree.ElementTree as ET
+import re
 import requests
 from db import get_db
 from job_utils import (
@@ -7,6 +8,7 @@ from job_utils import (
     fix_mojibake,
     is_eligible_location,
     is_relevant_title,
+    is_suspicious_or_unpaid,
 )
 
 GREENHOUSE_BOARDS = [
@@ -108,6 +110,7 @@ ASHBY_BOARDS = [
     ("drata", "Drata"),
     ("secureframe", "Secureframe"),
     ("oyster", "Oyster"),
+    ("plane", "Plane"),
 ]
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
@@ -132,8 +135,20 @@ def _insert_job(
         return 0
 
     cleaned_desc = clean_description(description or "")
+    if is_suspicious_or_unpaid(title, company, cleaned_desc):
+        return 0
     if location:
         cleaned_desc = f"[Location: {location}] {cleaned_desc}"[:3000]
+
+    if job_id.startswith(("jobspy_", "unstop_", "internshala_")):
+        dup = con.execute(
+            """SELECT 1 FROM applications
+               WHERE LOWER(company)=LOWER(?) AND LOWER(title)=LOWER(?) AND status != 'REJECTED'
+               LIMIT 1""",
+            (company, title),
+        ).fetchone()
+        if dup:
+            return 0
 
     cur = con.execute(
         """INSERT OR IGNORE INTO applications (job_id, company, title, url, description, status)
@@ -341,6 +356,8 @@ def discover_jobspy(con) -> int:
                 desc = str(row.get("description") or "")
                 if desc == "nan":
                     desc = ""
+                if is_suspicious_or_unpaid(str(row.get("title") or ""), str(row.get("company") or ""), desc):
+                    continue
                 new += _insert_job(
                     con,
                     f"jobspy_{site}_{jid_raw}",
@@ -377,6 +394,26 @@ def discover_unstop(con) -> int:
                 continue
             items = ((r.json().get("data") or {}).get("data")) or []
             for j in items:
+                if (j.get("status") or "").upper() != "LIVE" or int(j.get("regn_open") or 0) != 1:
+                    continue
+                jd = j.get("jobDetail") or {}
+                paid_flag = (jd.get("paid_unpaid") or j.get("paid_unpaid") or "").strip().lower()
+                min_sal = jd.get("min_salary")
+                max_sal = jd.get("max_salary")
+                if paid_flag == "unpaid" or (min_sal == 0 and max_sal == 0):
+                    continue
+                regn_req = j.get("regnRequirements") or {}
+                end_str = regn_req.get("end_regn_dt") or j.get("end_date") or ""
+                if end_str:
+                    try:
+                        end_dt = datetime.fromisoformat(str(end_str).replace("Z", "+00:00"))
+                        if end_dt.tzinfo is None:
+                            end_dt = end_dt.replace(tzinfo=timezone.utc)
+                        if end_dt < datetime.now(timezone.utc):
+                            continue
+                    except ValueError:
+                        pass
+
                 title = (j.get("title") or "").strip()
                 if is_intern and title and "intern" not in title.lower():
                     title = f"{title} Internship"
@@ -385,17 +422,17 @@ def discover_unstop(con) -> int:
                     continue
                 url = f"https://unstop.com/{pub}"
                 org = (j.get("organisation") or {}).get("name", "Unknown")
-                jd = j.get("jobDetail") or {}
                 is_wfh = jd.get("type") == "wfh" or j.get("region") == "online"
                 locs = jd.get("locations") or []
                 loc = ", ".join(str(x) for x in locs) if locs else ("India (Remote)" if is_wfh else "India")
+                sal_note = f" Stipend: {min_sal}-{max_sal}." if (min_sal or max_sal) else ""
                 new += _insert_job(
                     con,
                     f"unstop_{j.get('id')}",
                     org,
                     title,
                     url,
-                    f"Unstop {opp_type}: {title} at {org} ({loc}).",
+                    f"Unstop {opp_type}: {title} at {org} ({loc}).{sal_note}",
                     location=loc,
                     is_remote=is_wfh,
                 )
@@ -435,19 +472,27 @@ def discover_internshala(con) -> int:
                 full_url = href if href.startswith("http") else f"https://internshala.com{href}"
                 comp_el = card.select_one(".company-name")
                 company = comp_el.get_text(" ", strip=True) if comp_el else "Unknown"
+                stip_el = card.select_one(".stipend, .salary")
+                stip_txt = stip_el.get_text(" ", strip=True) if stip_el else ""
+                card_text_low = card.get_text(" ", strip=True).lower()
+                if "unpaid" in stip_txt.lower() or re.search(r"\bunpaid\b", card_text_low):
+                    continue
+                if re.search(r"^\s*(?:₹|rs\.?|inr)?\s*0\s*(?:/|\-|$)", stip_txt.lower()):
+                    continue
                 loc_el = card.select_one(".locations a, .location_link")
                 loc = loc_el.get_text(" ", strip=True) if loc_el else "India"
                 is_wfh = "work from home" in loc.lower()
                 if is_wfh:
                     loc = "India (Work From Home)"
                 slug = href.split("?")[0].rstrip("/").split("/")[-1]
+                stip_note = f" Stipend: {stip_txt}." if stip_txt else ""
                 new += _insert_job(
                     con,
                     f"internshala_{slug}",
                     company,
                     title,
                     full_url.split("?")[0],
-                    f"Internshala internship: {title} at {company} ({loc}).",
+                    f"Internshala internship: {title} at {company} ({loc}).{stip_note}",
                     location=loc,
                     is_remote=is_wfh,
                 )
@@ -476,46 +521,6 @@ def discover_jobicy(con) -> int:
             )
     except Exception as e:
         print(f"Failed to fetch Jobicy: {e}")
-    return new
-
-
-def discover_wwr(con) -> int:
-    """Fetch remote backend & programming jobs from WeWorkRemotely RSS feeds."""
-    new = 0
-    feeds = [
-        "https://weworkremotely.com/categories/remote-back-end-programming-jobs.rss",
-        "https://weworkremotely.com/categories/remote-programming-jobs.rss",
-    ]
-    for feed_url in feeds:
-        try:
-            r = requests.get(feed_url, headers=HEADERS, timeout=15)
-            if r.status_code != 200:
-                continue
-            root = ET.fromstring(r.text)
-            for item in root.findall(".//item"):
-                raw_title = (item.findtext("title") or "").strip()
-                if ": " in raw_title:
-                    company, title = raw_title.split(": ", 1)
-                else:
-                    company, title = "Unknown", raw_title
-                link = (item.findtext("link") or "").split("?")[0]
-                region = (item.findtext("region") or "Remote").strip()
-                desc = item.findtext("description") or ""
-                slug = link.rstrip("/").split("/")[-1]
-                if not slug:
-                    continue
-                new += _insert_job(
-                    con,
-                    f"wwr_{slug}",
-                    company,
-                    title,
-                    link,
-                    desc,
-                    location=region,
-                    is_remote=True,
-                )
-        except Exception as e:
-            print(f"WWR ({feed_url}) skipped: {e}")
     return new
 
 
@@ -559,7 +564,7 @@ def discover_smartrecruiters(con) -> int:
 
 
 def discover():
-    print("Discovering India & remote-worldwide jobs across 12 platforms...")
+    print("Discovering India & remote-worldwide jobs across 11 platforms...")
     con = get_db()
     counts = {
         "Greenhouse": discover_greenhouse(con),
@@ -569,7 +574,6 @@ def discover():
         "Internshala": discover_internshala(con),
         "JobSpy": discover_jobspy(con),
         "Jobicy": discover_jobicy(con),
-        "WeWorkRemotely": discover_wwr(con),
         "Remotive": discover_remotive(con),
         "Arbeitnow": discover_arbeitnow(con),
         "Himalayas": discover_himalayas(con),

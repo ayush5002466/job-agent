@@ -74,7 +74,8 @@ FOREIGN_ONSITE_RE = re.compile(
     r"sydney|melbourne|australia|us\s+government|uk\s+government|"
     r"public\s+sector|defense|aarhus|denmark|amsterdam|netherlands|"
     r"belgrade|serbia|stockholm|sweden|zurich|switzerland|warsaw|"
-    r"poland|prague|czech|taipei|seoul|korea|hong\s+kong|"
+    r"poland|prague|czech|taipei|taiwan|seoul|korea|hong\s+kong|"
+    r"bucharest|romania|israel|\bamer\b|latam|africa|mexico|brazil|"
     r"north\s+america|middle\s+east|"
     r"california|texas|florida|virginia|illinois|massachusetts|new\s+jersey|colorado|georgia|ohio"
     r")\b",
@@ -83,6 +84,46 @@ FOREIGN_ONSITE_RE = re.compile(
 
 # RemoteOK injects base64 IP canary tokens like "#RMjAuMTEwLjE2Ni4yMzk=" or "RMjAu..."
 CANARY_RE = re.compile(r"#?R[A-Za-z0-9+/]{12,}={0,2}")
+
+UNPAID_OR_FEE_RE = re.compile(
+    r"\b("
+    r"unpaid|no\s+stipend|without\s+stipend|volunteer|"
+    r"registration\s+fee|training\s+fee|internship\s+fee|application\s+fee|"
+    r"security\s+deposit|certification\s+fee|course\s+fee|"
+    r"pay\s+to\s+(?:apply|join|train|enroll)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+BLOCKED_SPAM_COMPANIES = (
+    "ipcs global",
+    "medinex workforce",
+    "dexterz technology",
+    "thinknovaa",
+    "college kaksha",
+    "v cube marketing",
+    "intelleqacademy",
+    "nayepankh",
+    "hope behind tails",
+    "queens of change",
+    "pledge india",
+    "basti ki pathshala",
+    "women first india",
+    "internship mela",
+    "kukbit sl",
+    "app genesis soft",
+    "happieloop technologies",
+    "scalora academy",
+)
+
+
+def is_suspicious_or_unpaid(title: str, company: str = "", description: str = "") -> bool:
+    """Return True if a listing is unpaid, fee-charging, volunteer, or known training/spam."""
+    comp_lower = fix_mojibake(company or "").strip().lower()
+    if any(b in comp_lower for b in BLOCKED_SPAM_COMPANIES):
+        return True
+    combined = fix_mojibake(f"{title or ''} {description or ''}")
+    return bool(UNPAID_OR_FEE_RE.search(combined))
 
 
 def load_profile() -> dict:
@@ -142,6 +183,9 @@ def is_early_career(title: str) -> bool:
 
 def is_eligible_location(location: str, title: str = "", is_remote: bool = False) -> bool:
     """Keep India and worldwide-remote roles; exclude explicitly US/UK/EU/other-country-only postings."""
+    loc_norm = fix_mojibake(location or "").strip().lower()
+    if loc_norm in ("na", "n/a"):
+        return False
     combined = fix_mojibake(f"{location or ''} {title or ''}").strip()
     if not combined:
         return bool(is_remote)

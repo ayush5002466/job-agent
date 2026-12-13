@@ -42,6 +42,8 @@ def _deterministic_option(question: str, options: list[str]) -> str:
                     return opt
         return ""
 
+    if "phone country" in q:
+        return pick("india (+91)", "india")
     if "country" in q and ("reside" in q or "located" in q or "live" in q or "residence" in q or "working in" in q or "anticipate" in q):
         return pick("india", "remote")
     if "location preference" in q:
@@ -288,14 +290,22 @@ async def solve_remaining_dropdowns(page, job: dict, profile: dict):
 
             meta = await cb.evaluate(
                 """(el) => {
-                    const field = el.closest('[class*="field"], [class*="question"], .select-shell')
+                    const lblById = (el.getAttribute('aria-labelledby') || '')
+                        .split(/\\s+/)
+                        .map((id) => document.getElementById(id)?.innerText || '')
+                        .join(' ')
+                        .trim();
+                    const shellParent = el.closest('.select-shell')?.parentElement;
+                    const field = el.closest('[class*="field"], [class*="question"]')
+                        || shellParent
                         || el.closest('div[class*="container"]')?.parentElement
                         || el.parentElement;
                     const labelEl = field ? (field.querySelector('label') || field.previousElementSibling) : null;
-                    const labelText = (labelEl ? labelEl.innerText : (el.getAttribute('aria-label') || '')).trim();
-                    const control = el.closest('[class*="control"]');
-                    const hasValue = control && !control.innerText.includes('Select...');
-                    return { labelText, hasValue: Boolean(hasValue) };
+                    const labelText = (lblById || (labelEl ? labelEl.innerText : '') || el.getAttribute('aria-label') || '').trim();
+                    const control = el.closest('[class*="control"]') || el.closest('.select-shell');
+                    const ctrlText = control ? control.innerText.trim() : '';
+                    const hasValue = Boolean(ctrlText) && !/^select\\b/i.test(ctrlText) && !ctrlText.includes('Select...');
+                    return { labelText, hasValue };
                 }"""
             )
             q_label = meta.get("labelText", "")
@@ -327,7 +337,7 @@ async def solve_remaining_dropdowns(page, job: dict, profile: dict):
                 await cb.click(timeout=3000)
             await page.wait_for_timeout(450)
 
-            options_loc = page.locator("div[role='option'], [id*='react-select'][id*='option']")
+            options_loc = page.locator("div[role='option'], [id*='react-select'][id*='option'], [class*='select__option']")
             opt_count = await options_loc.count()
             if opt_count == 0:
                 await page.keyboard.press("Escape")
@@ -335,8 +345,8 @@ async def solve_remaining_dropdowns(page, job: dict, profile: dict):
 
             # For long country/location dropdowns (25+ options), filter by typing "India" first.
             if opt_count >= 25 and ("country" in q_lower or "location" in q_lower):
-                await cb.fill("India")
-                await page.wait_for_timeout(350)
+                await cb.press_sequentially("India", delay=40)
+                await page.wait_for_timeout(400)
                 opt_count = await options_loc.count()
 
             all_texts = [t.strip() for t in await options_loc.all_inner_texts() if t.strip()]
@@ -510,7 +520,7 @@ async def fill_required_checkboxes(page):
                 continue
 
             if b_count == 1:
-                await boxes.first.check(timeout=2000)
+                await boxes.first.check(force=True, timeout=2000)
                 print("  ✅ Checked required single checkbox")
                 continue
 
@@ -518,20 +528,27 @@ async def fill_required_checkboxes(page):
             picked = 0
             limit = 3 if "top 3" in g_text else 1
             for k in range(b_count):
-                lbl = await boxes.nth(k).evaluate("(el) => (el.closest('label')?.innerText || el.parentElement?.innerText || '').trim().toLowerCase()")
+                lbl = await boxes.nth(k).evaluate(
+                    """(el) => {
+                        const forLbl = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
+                        const wrap = el.closest('label') || el.closest('[class*="checkbox__wrapper"]') || el.parentElement;
+                        return ((forLbl ? forLbl.innerText : '') || (wrap ? wrap.innerText : '') || '').trim().toLowerCase();
+                    }"""
+                )
                 if "country" in g_text and any(c in lbl for c in ("india", "remote")):
-                    await boxes.nth(k).check(timeout=2000)
+                    await boxes.nth(k).check(force=True, timeout=2000)
                     picked += 1
+                    print(f"  ✅ Checked '{lbl[:30]}' in country checkbox group")
                 elif ("cohort" in g_text or "term" in g_text or "available" in g_text or "start" in g_text) and any(c in lbl for c in ("2028", "summer", "may", "june")):
-                    await boxes.nth(k).check(timeout=2000)
+                    await boxes.nth(k).check(force=True, timeout=2000)
                     picked += 1
                 elif "profile type" in g_text and any(c in lbl for c in ("backend", "api", "infrastructure", "platform", "full")):
-                    await boxes.nth(k).check(timeout=2000)
+                    await boxes.nth(k).check(force=True, timeout=2000)
                     picked += 1
                 if picked >= limit:
                     break
             if picked == 0 and any(k in g_text for k in ("cohort", "term", "country", "profile type", "available", "start", "when are you")):
-                await boxes.first.check(timeout=2000)
+                await boxes.first.check(force=True, timeout=2000)
                 print("  ✅ Checked fallback checkbox in required group")
         except Exception:
             pass
@@ -638,7 +655,7 @@ async def submit_one(job):
             try:
                 await page.wait_for_selector(
                     "input[type='file'], button[type='submit'], input[name='email'], input[id*='first_name']",
-                    timeout=10000,
+                    timeout=15000,
                 )
             except Exception:
                 pass
@@ -647,9 +664,9 @@ async def submit_one(job):
             is_lever = "lever.co" in current_url
             is_ashby = "ashbyhq.com" in current_url
 
-            submit_btn = page.get_by_role("button", name="Submit application", exact=False).first
+            submit_btn = page.locator("button[type='submit'], input[type='submit']").first
             if await submit_btn.count() == 0:
-                submit_btn = page.locator("button[type='submit']").first
+                submit_btn = page.get_by_role("button", name="Submit application", exact=False).first
 
             has_form = (
                 (await submit_btn.count() > 0)
@@ -658,6 +675,11 @@ async def submit_one(job):
             )
 
             if not has_form:
+                body_low = (await page.content()).lower()
+                if any(p in body_low for p in ("couldn't find that job", "could not find that job", "no longer open", "no longer accepting", "job has been filled", "position has been closed")):
+                    print("  🧹 Posting is closed/expired; marking REJECTED.")
+                    update_status(con, job["job_id"], "REJECTED", rationale="Closed or expired on ATS board.")
+                    return
                 agg_hosts = ("weworkremotely.com", "jobicy.com", "remotive.com", "arbeitnow.com", "himalayas.app", "smartrecruiters.com", "remoteok.com")
                 next_st = "APPLY_ON_SITE" if any(h in job["url"].lower() for h in agg_hosts) else "UNSUPPORTED_FORM"
                 print(f"  ⏭️ Page does not expose a supported application form ({next_st}).")
@@ -801,13 +823,21 @@ async def submit_one(job):
 
             except Exception as e:
                 print(f"  ❌ Could not click submit: {e}")
+                try:
+                    await page.screenshot(path=f"{shot_path}_error.png", full_page=True)
+                except Exception:
+                    pass
                 next_status = "FAILED_SUBMIT" if attempt >= 2 else "AWAITING_APPROVAL"
-                update_status(con, job["job_id"], next_status, attempt=attempt)
+                update_status(con, job["job_id"], next_status, attempt=attempt, screenshot_path=f"{shot_path}_error.png")
 
         except Exception as e:
             print(f"  ❌ Major error: {e}")
+            try:
+                await page.screenshot(path=f"{shot_path}_error.png", full_page=True)
+            except Exception:
+                pass
             next_status = "FAILED_SUBMIT" if attempt >= 2 else "AWAITING_APPROVAL"
-            update_status(con, job["job_id"], next_status, attempt=attempt)
+            update_status(con, job["job_id"], next_status, attempt=attempt, screenshot_path=f"{shot_path}_error.png")
         finally:
             await browser.close()
 
