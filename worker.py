@@ -129,7 +129,7 @@ def cleanup_ineligible():
             reason = f"Excluded by location filter ({loc_hint})."
         elif FOREIGN_ONSITE_RE.search(title) and not INDIA_OR_GLOBAL_LOC_RE.search(title):
             reason = "Excluded US/UK/EU-specific role title."
-        elif jid.startswith(("jobspy_", "unstop_", "internshala_")):
+        elif jid.startswith(("jobspy_", "unstop_", "internshala_", "wellfound_", "foundit_", "cutshort_", "freshersworld_")):
             pkey = (company.strip().lower(), title.strip().lower())
             if pkey in seen_portal_keys:
                 reason = "Removed duplicate company/title spam listing."
@@ -258,6 +258,12 @@ def cleanup_ineligible():
 MANUAL_PORTAL_HOSTS = (
     "internshala.com",
     "unstop.com",
+    "wellfound.com",
+    "foundit.in",
+    "monsterindia.com",
+    "cutshort.io",
+    "freshersworld.com",
+    "glassdoor.",
     "linkedin.com",
     "indeed.com",
 )

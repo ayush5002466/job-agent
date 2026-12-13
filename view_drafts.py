@@ -121,6 +121,16 @@ try:
             return "Internshala"
         if "unstop.com" in url or jid.startswith("unstop_"):
             return "Unstop"
+        if "wellfound.com" in url or jid.startswith("wellfound_"):
+            return "Wellfound"
+        if "foundit.in" in url or "monster" in url or jid.startswith("foundit_"):
+            return "Foundit (Monster)"
+        if "cutshort.io" in url or jid.startswith("cutshort_"):
+            return "Cutshort"
+        if "freshersworld.com" in url or jid.startswith("freshersworld_"):
+            return "Freshersworld"
+        if "glassdoor." in url or jid.startswith("jobspy_glassdoor"):
+            return "Glassdoor"
         if "linkedin.com" in url or "indeed.com" in url or jid.startswith("jobspy_"):
             return "LinkedIn / Indeed"
         if "weworkremotely.com" in url or jid.startswith("wwr_"):

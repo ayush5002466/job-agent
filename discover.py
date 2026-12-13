@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import html
+import json
 import re
 import requests
 from db import get_db
@@ -140,7 +141,7 @@ def _insert_job(
     if location:
         cleaned_desc = f"[Location: {location}] {cleaned_desc}"[:3000]
 
-    if job_id.startswith(("jobspy_", "unstop_", "internshala_")):
+    if job_id.startswith(("jobspy_", "unstop_", "internshala_", "wellfound_", "foundit_", "cutshort_", "freshersworld_")):
         dup = con.execute(
             """SELECT 1 FROM applications
                WHERE LOWER(company)=LOWER(?) AND LOWER(title)=LOWER(?) AND status != 'REJECTED'
@@ -333,7 +334,7 @@ def discover_jobspy(con) -> int:
     for q in queries:
         try:
             df = scrape_jobs(
-                site_name=["indeed", "linkedin"],
+                site_name=["indeed", "linkedin", "glassdoor"],
                 search_term=q,
                 location="India",
                 results_wanted=20,
@@ -563,8 +564,249 @@ def discover_smartrecruiters(con) -> int:
     return new
 
 
+def discover_wellfound(con) -> int:
+    """Fetch India startup engineering/intern roles from Wellfound SSR pages."""
+    new = 0
+    pages = [
+        "https://wellfound.com/role/l/software-engineer-intern/india",
+        "https://wellfound.com/role/l/software-engineer/india",
+        "https://wellfound.com/role/l/backend-engineer/india",
+        "https://wellfound.com/role/l/python-developer/india",
+    ]
+    browser_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    }
+    for page_url in pages:
+        try:
+            r = requests.get(page_url, headers=browser_headers, timeout=15)
+            if r.status_code != 200:
+                continue
+            m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
+            if not m:
+                continue
+            apollo = (
+                json.loads(m.group(1))
+                .get("props", {})
+                .get("pageProps", {})
+                .get("apolloState", {})
+                .get("data", {})
+            )
+            for key, st in apollo.items():
+                if not key.startswith("StartupResult:") or not isinstance(st, dict):
+                    continue
+                company = (st.get("name") or "Unknown").strip()
+                for ref in st.get("highlightedJobListings") or []:
+                    job = apollo.get((ref or {}).get("__ref"), {})
+                    if not isinstance(job, dict) or not job.get("id"):
+                        continue
+                    exp_min = job.get("yearsExperienceMin")
+                    if isinstance(exp_min, (int, float)) and exp_min >= 2:
+                        continue
+                    title = (job.get("title") or "").strip()
+                    slug = (job.get("slug") or "").strip()
+                    if not slug:
+                        continue
+                    locs = job.get("locationNames") or []
+                    is_remote = bool(job.get("remote"))
+                    loc_str = ", ".join(str(x) for x in locs) if locs else ("India (Remote)" if is_remote else "India")
+                    url = f"https://wellfound.com/jobs/{job['id']}-{slug}"
+                    comp_txt = f" Compensation: {job.get('compensation')}." if job.get("compensation") else ""
+                    new += _insert_job(
+                        con,
+                        f"wellfound_{job['id']}",
+                        company,
+                        title,
+                        url,
+                        f"Wellfound {job.get('jobType') or 'role'}: {title} at {company} ({loc_str}).{comp_txt}",
+                        location=loc_str,
+                        is_remote=is_remote,
+                    )
+        except Exception as e:
+            print(f"Wellfound ({page_url}) skipped: {e}")
+    return new
+
+
+def discover_foundit(con) -> int:
+    """Fetch India early-career tech jobs from Foundit (formerly Monster India) JSON API."""
+    new = 0
+    queries = [
+        "software engineer intern",
+        "backend developer",
+        "java developer fresher",
+        "python developer",
+    ]
+    api_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+        "Origin": "https://www.foundit.in",
+        "Referer": "https://www.foundit.in/srp/results",
+    }
+    for term in queries:
+        try:
+            r = requests.get(
+                "https://www.foundit.in/middleware/jobsearch",
+                params={"query": term, "locations": "India", "limit": 25},
+                headers=api_headers,
+                timeout=12,
+            )
+            if r.status_code != 200:
+                continue
+            items = ((r.json().get("jobSearchResponse") or {}).get("data")) or []
+            for j in items:
+                jid = j.get("jobId") or j.get("id")
+                title = (j.get("title") or "").strip()
+                if not jid or not title:
+                    continue
+                min_exp = (j.get("minimumExperience") or {}).get("years")
+                if isinstance(min_exp, (int, float)) and min_exp >= 2:
+                    continue
+                company = (j.get("companyName") or "Unknown").strip()
+                if j.get("hideCompanyName") and company.lower() in ("confidential", ""):
+                    company = "Confidential Employer"
+                loc = (j.get("locations") or "India").strip()
+                jd_path = (j.get("jdUrl") or j.get("seoJdUrl") or "").strip()
+                if jd_path.startswith("/"):
+                    url = f"https://www.foundit.in{jd_path}"
+                elif str(j.get("redirectUrl") or "").startswith("http"):
+                    url = str(j["redirectUrl"])
+                else:
+                    continue
+                desc = j.get("description") or f"Foundit (Monster India) listing: {title} at {company} ({loc})."
+                new += _insert_job(
+                    con,
+                    f"foundit_{jid}",
+                    company,
+                    title,
+                    url.split("?")[0],
+                    desc,
+                    location=loc,
+                    is_remote="remote" in loc.lower() or "work from home" in loc.lower(),
+                )
+        except Exception as e:
+            print(f"Foundit ({term}) skipped: {e}")
+    return new
+
+
+def discover_cutshort(con) -> int:
+    """Fetch India startup tech roles from Cutshort's public Next.js SSR listings."""
+    new = 0
+    pages = [
+        "https://cutshort.io/jobs/software-development-jobs",
+        "https://cutshort.io/jobs/backend-development-jobs",
+        "https://cutshort.io/jobs/python-jobs",
+        "https://cutshort.io/jobs/java-jobs",
+    ]
+    browser_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    }
+    for page_url in pages:
+        try:
+            r = requests.get(page_url, headers=browser_headers, timeout=15)
+            if r.status_code != 200:
+                continue
+            m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
+            if not m:
+                continue
+            props = (json.loads(m.group(1)) or {}).get("props") or {}
+            page_props = props.get("pageProps") or {}
+            queries = (page_props.get("dehydratedState") or {}).get("queries") or []
+            jobs = []
+            for q in queries:
+                if not isinstance(q, dict):
+                    continue
+                d1 = ((q.get("state") or {}).get("data") or {})
+                d2 = d1.get("data") if isinstance(d1, dict) else {}
+                pd = (d2.get("pageData") if isinstance(d2, dict) else None) or {}
+                if isinstance(pd.get("jobs"), list) and pd["jobs"]:
+                    jobs = pd["jobs"]
+                    break
+            for j in jobs:
+                if not isinstance(j, dict):
+                    continue
+                jid = j.get("_id")
+                title = (j.get("headline") or j.get("title") or "").strip()
+                url = (j.get("publicUrl") or "").strip()
+                if not jid or not title or not url:
+                    continue
+                exp_min = (j.get("expRange") or {}).get("min")
+                if isinstance(exp_min, (int, float)) and exp_min >= 2:
+                    continue
+                company = ((j.get("companyDetails") or {}).get("name") or "Unknown").strip()
+                locs = j.get("locations") or []
+                is_remote = str(j.get("remoteType") or "").lower() in ("remote", "remote_only", "hybrid_or_remote")
+                loc_str = ", ".join(str(x) for x in locs) if locs else ("India (Remote)" if is_remote else "India")
+                skills = ", ".join(str(s) for s in (j.get("allSkills") or [])[:8])
+                desc = j.get("sanitizedComment") or f"Cutshort role: {title} at {company} ({loc_str}). Skills: {skills}"
+                new += _insert_job(
+                    con,
+                    f"cutshort_{jid}",
+                    company,
+                    title,
+                    url.split("?")[0],
+                    desc,
+                    location=loc_str,
+                    is_remote=is_remote,
+                )
+        except Exception as e:
+            print(f"Cutshort ({page_url}) skipped: {e}")
+    return new
+
+
+def discover_freshersworld(con) -> int:
+    """Fetch India fresher/entry-level IT & backend roles from Freshersworld."""
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        return 0
+
+    new = 0
+    pages = [
+        "https://www.freshersworld.com/jobs/jobsearch/software-engineer-jobs-for-freshers",
+        "https://www.freshersworld.com/jobs/jobsearch/java-developer-jobs-for-freshers",
+        "https://www.freshersworld.com/jobs/jobsearch/python-jobs-for-freshers",
+    ]
+    browser_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    }
+    for page_url in pages:
+        try:
+            r = requests.get(page_url, headers=browser_headers, timeout=15)
+            if r.status_code != 200:
+                continue
+            soup = BeautifulSoup(r.text, "html.parser")
+            for card in soup.select("div.job-container[job_display_url]"):
+                url = (card.get("job_display_url") or "").strip()
+                jid = (card.get("job_id") or "").strip()
+                if not url or not jid:
+                    continue
+                t_el = card.select_one("span.wrap-title.seo_title")
+                title = ""
+                if t_el:
+                    for hidden in t_el.select(".title_less, .title_more"):
+                        hidden.decompose()
+                    title = t_el.get_text(" ", strip=True)
+                comp_el = card.select_one("h3.company-name")
+                company = comp_el.get_text(" ", strip=True) if comp_el else "Unknown"
+                loc_el = card.select_one("span.job-location")
+                loc = loc_el.get_text(" ", strip=True) if loc_el else "India"
+                if "india" not in loc.lower():
+                    loc = f"{loc}, India".strip(", ")
+                new += _insert_job(
+                    con,
+                    f"freshersworld_{jid}",
+                    company,
+                    title,
+                    url.split("?")[0],
+                    f"Freshersworld fresher role: {title} at {company} ({loc}).",
+                    location=loc,
+                )
+        except Exception as e:
+            print(f"Freshersworld ({page_url}) skipped: {e}")
+    return new
+
+
 def discover():
-    print("Discovering India & remote-worldwide jobs across 11 platforms...")
+    print("Discovering India & remote-worldwide jobs across 15 platforms...")
     con = get_db()
     counts = {
         "Greenhouse": discover_greenhouse(con),
@@ -572,6 +814,10 @@ def discover():
         "SmartRecruiters": discover_smartrecruiters(con),
         "Unstop": discover_unstop(con),
         "Internshala": discover_internshala(con),
+        "Wellfound": discover_wellfound(con),
+        "Foundit": discover_foundit(con),
+        "Cutshort": discover_cutshort(con),
+        "Freshersworld": discover_freshersworld(con),
         "JobSpy": discover_jobspy(con),
         "Jobicy": discover_jobicy(con),
         "Remotive": discover_remotive(con),
