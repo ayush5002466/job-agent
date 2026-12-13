@@ -14,7 +14,7 @@ import requests
 import streamlit as st
 
 from db import DB, get_db
-from job_utils import fix_mojibake
+from job_utils import fix_mojibake, load_profile
 
 GITHUB_REPO = os.getenv("GITHUB_REPO", "ayush5002466/job-agent")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
@@ -150,6 +150,30 @@ try:
     m3.metric("Submitted", len(submitted_jobs))
     m4.metric("In Progress / Other", len(other_jobs))
 
+    profile = load_profile()
+    with st.expander("📋 Quick-Copy Profile & Resume (for Apply Yourself & CAPTCHA forms)"):
+        resume_path = Path("Ayush_Saraswat_resume.pdf")
+        if resume_path.exists():
+            st.download_button(
+                "📄 Download Ayush_Saraswat_resume.pdf",
+                data=resume_path.read_bytes(),
+                file_name="Ayush_Saraswat_resume.pdf",
+                mime="application/pdf",
+            )
+        c1, c2 = st.columns(2)
+        links = profile.get("links") or {}
+        with c1:
+            st.caption("Full Name / Email / Phone")
+            st.code(profile.get("name", "Ayush Saraswat"), language=None)
+            st.code(profile.get("email", "ayushsaraswat861@gmail.com"), language=None)
+            st.code(profile.get("phone", "+919555171241"), language=None)
+            st.code(profile.get("location", "Kanpur, India"), language=None)
+        with c2:
+            st.caption("Education / GitHub / Portfolio")
+            st.code("PSIT, AKTU (B.Tech CSE AI, 2024–2028)", language=None)
+            st.code(links.get("github", "https://github.com/ayush5002466"), language=None)
+            st.code(links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"), language=None)
+
     tab_manual, tab_review, tab_submitted, tab_captcha, tab_all = st.tabs([
         f"🔗 Apply Yourself ({len(manual_jobs)})",
         f"🤖 Auto-Apply Queue ({len(review_jobs)})",
@@ -180,24 +204,37 @@ try:
                     st.write("No answers drafted yet.")
                 else:
                     for a in answers:
+                        ans_text = a.get("answer", "")
                         st.write(f"**❓ {a.get('question', 'Question')}**")
-                        st.info(a.get("answer", ""))
+                        st.info(ans_text)
+                        if ans_text:
+                            st.code(ans_text, language=None)
 
     with tab_manual:
+        f_col1, f_col2 = st.columns([2, 1])
         platforms = sorted({detect_platform(j) for j in manual_jobs})
-        selected_platform = st.selectbox(
-            "Filter by Platform",
-            ["All Platforms"] + platforms,
-            key="manual_platform_filter",
-        )
-        filtered_manual = (
-            manual_jobs
-            if selected_platform == "All Platforms"
-            else [j for j in manual_jobs if detect_platform(j) == selected_platform]
+        with f_col1:
+            selected_platform = st.selectbox(
+                "Filter by Platform",
+                ["All Platforms"] + platforms,
+                key="manual_platform_filter",
+            )
+        with f_col2:
+            st.write("")
+            only_intern_manual = st.checkbox("Internships / New Grad only (Score ≥ 80)", value=False, key="manual_intern_only")
+
+        filtered_manual = sorted(
+            [
+                j for j in manual_jobs
+                if (selected_platform == "All Platforms" or detect_platform(j) == selected_platform)
+                and (not only_intern_manual or (j["score"] or 0) >= 80)
+            ],
+            key=lambda r: (r["score"] or 0, r["id"]),
+            reverse=True,
         )
         render_job_list(
             filtered_manual,
-            "No portal internships/jobs in APPLY_ON_SITE yet—they appear right after the next workflow run!",
+            "No portal internships/jobs match this filter yet.",
         )
 
     with tab_review:
@@ -210,9 +247,35 @@ try:
         render_job_list(submitted_jobs, "No submitted applications yet.")
 
     with tab_captcha:
+        c_col1, c_col2 = st.columns([2, 1])
+        captcha_companies = sorted({fix_mojibake(j["company"] or "") for j in captcha_jobs if j["company"]})
+        with c_col1:
+            selected_company = st.selectbox(
+                "Filter by Company",
+                ["All Companies"] + captcha_companies,
+                key="captcha_company_filter",
+            )
+        with c_col2:
+            st.write("")
+            only_intern_captcha = st.checkbox(
+                "Internships / New Grad only (Score ≥ 80)",
+                value=True,
+                key="captcha_intern_only",
+            )
+
+        filtered_captcha = sorted(
+            [
+                j for j in captcha_jobs
+                if (selected_company == "All Companies" or fix_mojibake(j["company"] or "") == selected_company)
+                and (not only_intern_captcha or (j["score"] or 0) >= 80)
+            ],
+            key=lambda r: (r["score"] or 0, r["id"]),
+            reverse=True,
+        )
+        st.caption(f"Showing {len(filtered_captcha)} of {len(captcha_jobs)} CAPTCHA-gated jobs. Open the link, attach your PDF, copy the answer, and solve the CAPTCHA.")
         render_job_list(
-            captcha_jobs,
-            "No CAPTCHA-gated jobs yet. Open any listed URL in your browser to submit manually with the drafted answer below.",
+            filtered_captcha,
+            "No CAPTCHA-gated internships match this filter (uncheck the box above to see all roles).",
         )
 
     with tab_all:
