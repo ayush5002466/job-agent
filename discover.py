@@ -34,6 +34,11 @@ GREENHOUSE_BOARDS = [
     ("grafanalabs", "Grafana Labs"),
     ("netlify", "Netlify"),
     ("reddit", "Reddit"),
+    ("okta", "Okta"),
+    ("zscaler", "Zscaler"),
+    ("pagerduty", "PagerDuty"),
+    ("fastly", "Fastly"),
+    ("slice", "Slice"),
 ]
 
 ASHBY_BOARDS = [
@@ -76,6 +81,11 @@ ASHBY_BOARDS = [
     ("anyscale", "Anyscale"),
     ("benchling", "Benchling"),
     ("crusoe", "Crusoe"),
+    ("workos", "WorkOS"),
+    ("clerk", "Clerk"),
+    ("inngest", "Inngest"),
+    ("mintlify", "Mintlify"),
+    ("mercor", "Mercor"),
 ]
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
@@ -270,12 +280,67 @@ def discover_remoteok(con) -> int:
     return new
 
 
+def discover_jobspy(con) -> int:
+    """Fetch India software/backend/intern roles via python-jobspy (Indeed & LinkedIn)."""
+    try:
+        from jobspy import scrape_jobs
+    except ImportError:
+        return 0
+
+    new = 0
+    queries = [
+        "software engineer intern",
+        "java spring boot backend developer",
+        "python backend intern",
+    ]
+    for q in queries:
+        try:
+            df = scrape_jobs(
+                site_name=["indeed", "linkedin"],
+                search_term=q,
+                location="India",
+                results_wanted=20,
+                hours_old=72,
+                country_indeed="India",
+            )
+            if df is None or df.empty:
+                continue
+            for _, row in df.iterrows():
+                direct = str(row.get("job_url_direct") or "").strip()
+                fallback = str(row.get("job_url") or "").strip()
+                url = direct if direct.startswith("http") else fallback
+                if not url or url == "nan":
+                    continue
+                site = str(row.get("site") or "jobspy")
+                jid_raw = str(row.get("id") or url.split("?")[0].rstrip("/").split("/")[-1])
+                loc = str(row.get("location") or "India")
+                if loc == "nan":
+                    loc = "India"
+                desc = str(row.get("description") or "")
+                if desc == "nan":
+                    desc = ""
+                new += _insert_job(
+                    con,
+                    f"jobspy_{site}_{jid_raw}",
+                    str(row.get("company") or "Unknown"),
+                    str(row.get("title") or ""),
+                    url,
+                    desc,
+                    location=loc,
+                    is_remote=bool(row.get("is_remote")) if row.get("is_remote") is not None else False,
+                )
+        except Exception as e:
+            print(f"JobSpy ({q}) skipped: {e}")
+    return new
+
+
 def discover():
-    print("Discovering India & remote-worldwide jobs (Greenhouse, Ashby, Remotive, Arbeitnow, Himalayas, RemoteOK)...")
+    print("Discovering India & remote-worldwide jobs (Greenhouse, Ashby, JobSpy, Remotive, Arbeitnow, Himalayas, RemoteOK)...")
     con = get_db()
     counts = {
         "Greenhouse": discover_greenhouse(con),
         "Ashby": discover_ashby(con),
+        "JobSpy": discover_jobspy(con),
         "Remotive": discover_remotive(con),
         "Arbeitnow": discover_arbeitnow(con),
         "Himalayas": discover_himalayas(con),

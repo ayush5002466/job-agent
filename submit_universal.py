@@ -44,13 +44,19 @@ def _deterministic_option(question: str, options: list[str]) -> str:
 
     if "country" in q and ("reside" in q or "located" in q or "live" in q or "residence" in q or "working in" in q or "anticipate" in q):
         return pick("india", "remote")
+    if "location preference" in q:
+        return pick("bengaluru", "bangalore", "india", "remote", "hyderabad", "pune") or options[0]
+    if "location(s) you selected" in q or "previous response" in q:
+        return pick("yes")
     if ("eligible to work" in q or "authorized to work" in q or "right to work" in q or "permission to work" in q):
         return pick("yes") if "india" in q else pick("no")
     if "sponsorship" in q:
         return pick("no") if "india" in q else pick("yes")
+    if "plan to work remotely" in q or "work from a remote location" in q:
+        return pick("yes")
     if any(k in q for k in ("worked for", "worked at", "previously employed", "ever worked", "bound by any")):
         return pick("no")
-    if any(k in q for k in ("currently enrolled", "return to the program", "availability", "confirm")):
+    if any(k in q for k in ("currently enrolled", "degree programme", "return to the program", "availability", "available for a summer", "confirm")):
         return pick("yes")
     if "graduat" in q:
         return pick("2028", "spring 2028", "may 2028")
@@ -296,10 +302,20 @@ async def solve_remaining_dropdowns(page, job: dict, profile: dict):
             if not q_label or meta.get("hasValue"):
                 continue
 
-            q_lower = q_label.lower()
+            q_clean = q_lower.replace("*", "").strip()
             if _should_skip_question(q_lower):
                 continue
-            if any(k in q_lower for k in ("location", "school", "degree", "discipline", "start date", "end date")):
+            if q_clean in (
+                "location (city)",
+                "location",
+                "school",
+                "degree",
+                "discipline",
+                "start date month",
+                "start date year",
+                "end date month",
+                "end date year",
+            ):
                 continue
 
             await cb.scroll_into_view_if_needed()
@@ -419,7 +435,7 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
             if not await inp.is_visible():
                 continue
             itype = (await inp.get_attribute("type") or "text").lower()
-            if itype not in ("text", "url", "number", "tel"):
+            if itype not in ("text", "url", "number", "tel", "date"):
                 continue
             if await inp.get_attribute("role") == "combobox":
                 continue
@@ -431,7 +447,8 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
                     const field = el.closest('[class*="field"], [class*="question"], [class*="entry"]') || el.parentElement;
                     const lbl = field ? field.querySelector('label') : null;
                     const text = (lbl ? lbl.innerText : (el.getAttribute('aria-label') || el.placeholder || '')).trim();
-                    const required = el.required || el.getAttribute('aria-required') === 'true' || text.includes('*');
+                    const fieldText = field ? field.innerText : text;
+                    const required = el.required || el.getAttribute('aria-required') === 'true' || text.includes('*') || fieldText.includes('*');
                     return { text, required };
                 }"""
             )
@@ -442,7 +459,9 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
             if any(k in q_lower for k in ("name", "email", "phone", "location", "country", "preferred", "pronoun")):
                 continue
 
-            if "linkedin" in q_lower:
+            if itype == "date":
+                val = "2028-06-01"
+            elif "linkedin" in q_lower:
                 val = (profile.get("links") or {}).get("portfolio", "https://github.com/ayush5002466")
             elif "github" in q_lower:
                 val = (profile.get("links") or {}).get("github", "https://github.com/ayush5002466")
@@ -469,31 +488,49 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
 
 
 async def fill_required_checkboxes(page):
-    """Check required privacy/consent checkboxes and Summer internship term checkboxes."""
-    boxes = page.locator("input[type='checkbox']")
-    total = await boxes.count()
-    for i in range(total):
-        box = boxes.nth(i)
+    """Check required privacy/consent, term/cohort, country, and profile-type checkboxes."""
+    # First handle multi-checkbox groups (cohort, country, engineer profile types) smartly once per group.
+    groups = page.locator("fieldset, [class*='field'], [class*='question']")
+    g_count = await groups.count()
+    for gi in range(g_count):
+        grp = groups.nth(gi)
         try:
-            if not await box.is_visible() or await box.is_checked():
+            if not await grp.is_visible():
                 continue
-            meta = await box.evaluate(
-                """(el) => {
-                    const label = el.closest('label') ? el.closest('label').innerText : '';
-                    const group = el.closest('fieldset, [class*="field"], [class*="question"]');
-                    const groupText = group ? group.innerText : label;
-                    return { label: label.trim(), groupText: groupText.trim() };
-                }"""
-            )
-            label_lower = meta["label"].lower()
-            group_lower = meta["groupText"].lower()
+            boxes = grp.locator("input[type='checkbox']")
+            b_count = await boxes.count()
+            if b_count == 0:
+                continue
+            g_text = (await grp.inner_text()).lower()
+            if "*" not in g_text and not any(k in g_text for k in ("acknowledge", "confirm", "privacy", "consent", "agree")):
+                continue
+            if any(await boxes.nth(k).is_checked() for k in range(b_count)):
+                continue
 
-            if any(k in label_lower or k in group_lower for k in ("acknowledge", "confirm", "privacy", "consent", "agree")):
-                await box.check(timeout=2000)
-                print(f"  ✅ Checked '{meta['label'][:40]}'")
-            elif "term" in group_lower and "summer" in label_lower:
-                await box.check(timeout=2000)
-                print(f"  ✅ Checked term '{meta['label'][:40]}'")
+            if b_count == 1:
+                await boxes.first.check(timeout=2000)
+                print("  ✅ Checked required single checkbox")
+                continue
+
+            # Multi-option required checkbox group
+            picked = 0
+            limit = 3 if "top 3" in g_text else 1
+            for k in range(b_count):
+                lbl = await boxes.nth(k).evaluate("(el) => (el.closest('label')?.innerText || el.parentElement?.innerText || '').trim().toLowerCase()")
+                if "country" in g_text and any(c in lbl for c in ("india", "remote")):
+                    await boxes.nth(k).check(timeout=2000)
+                    picked += 1
+                elif ("cohort" in g_text or "term" in g_text) and any(c in lbl for c in ("summer", "may", "june")):
+                    await boxes.nth(k).check(timeout=2000)
+                    picked += 1
+                elif "profile type" in g_text and any(c in lbl for c in ("backend", "api", "infrastructure", "platform", "full")):
+                    await boxes.nth(k).check(timeout=2000)
+                    picked += 1
+                if picked >= limit:
+                    break
+            if picked == 0 and any(k in g_text for k in ("cohort", "term", "country", "profile type")):
+                await boxes.first.check(timeout=2000)
+                print("  ✅ Checked fallback checkbox in required group")
         except Exception:
             pass
 

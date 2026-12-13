@@ -75,7 +75,8 @@ FOREIGN_ONSITE_RE = re.compile(
     r"public\s+sector|defense|aarhus|denmark|amsterdam|netherlands|"
     r"belgrade|serbia|stockholm|sweden|zurich|switzerland|warsaw|"
     r"poland|prague|czech|taipei|seoul|korea|hong\s+kong|"
-    r"north\s+america|middle\s+east"
+    r"north\s+america|middle\s+east|"
+    r"california|texas|florida|virginia|illinois|massachusetts|new\s+jersey|colorado|georgia|ohio"
     r")\b",
     re.IGNORECASE,
 )

@@ -41,6 +41,18 @@ def cleanup_ineligible():
         con.commit()
         print(f"🧹 Cleaned {removed} ineligible/CAPTCHA/non-India jobs from queue.")
 
+    # Re-queue first-attempt Stripe failures once after form & OTP fixes.
+    cur = con.execute(
+        """UPDATE applications
+           SET status='AWAITING_APPROVAL', updated_at=CURRENT_TIMESTAMP
+           WHERE company='Stripe'
+             AND status IN ('UNKNOWN', 'FAILED_OTP')
+             AND COALESCE(attempt, 0) <= 1"""
+    )
+    if cur.rowcount:
+        con.commit()
+        print(f"🔁 Re-queued {cur.rowcount} Stripe roles for retry with updated form & OTP solver.")
+
 
 def auto_approve():
     con = get_db()
