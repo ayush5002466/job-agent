@@ -522,7 +522,7 @@ async def fill_required_checkboxes(page):
                 if "country" in g_text and any(c in lbl for c in ("india", "remote")):
                     await boxes.nth(k).check(timeout=2000)
                     picked += 1
-                elif ("cohort" in g_text or "term" in g_text) and any(c in lbl for c in ("summer", "may", "june")):
+                elif ("cohort" in g_text or "term" in g_text or "available" in g_text or "start" in g_text) and any(c in lbl for c in ("2028", "summer", "may", "june")):
                     await boxes.nth(k).check(timeout=2000)
                     picked += 1
                 elif "profile type" in g_text and any(c in lbl for c in ("backend", "api", "infrastructure", "platform", "full")):
@@ -530,7 +530,7 @@ async def fill_required_checkboxes(page):
                     picked += 1
                 if picked >= limit:
                     break
-            if picked == 0 and any(k in g_text for k in ("cohort", "term", "country", "profile type")):
+            if picked == 0 and any(k in g_text for k in ("cohort", "term", "country", "profile type", "available", "start", "when are you")):
                 await boxes.first.check(timeout=2000)
                 print("  ✅ Checked fallback checkbox in required group")
         except Exception:
@@ -658,12 +658,14 @@ async def submit_one(job):
             )
 
             if not has_form:
-                print("  ⏭️ Page does not expose a supported application form.")
+                agg_hosts = ("weworkremotely.com", "jobicy.com", "remotive.com", "arbeitnow.com", "himalayas.app", "smartrecruiters.com", "remoteok.com")
+                next_st = "APPLY_ON_SITE" if any(h in job["url"].lower() for h in agg_hosts) else "UNSUPPORTED_FORM"
+                print(f"  ⏭️ Page does not expose a supported application form ({next_st}).")
                 await page.screenshot(path=f"{shot_path}_unsupported.png", full_page=True)
                 update_status(
                     con,
                     job["job_id"],
-                    "UNSUPPORTED_FORM",
+                    next_st,
                     attempt=attempt,
                     screenshot_path=f"{shot_path}_unsupported.png",
                 )
