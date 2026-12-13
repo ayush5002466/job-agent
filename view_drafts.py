@@ -114,19 +114,45 @@ try:
         status = row["status"] or "UNKNOWN"
         counts[status] = counts.get(status, 0) + 1
 
+    def detect_platform(row) -> str:
+        url = (row["url"] or "").lower()
+        jid = (row["job_id"] or "").lower()
+        if "internshala.com" in url or jid.startswith("internshala_"):
+            return "Internshala"
+        if "unstop.com" in url or jid.startswith("unstop_"):
+            return "Unstop"
+        if "linkedin.com" in url or "indeed.com" in url or jid.startswith("jobspy_"):
+            return "LinkedIn / Indeed"
+        if "weworkremotely.com" in url or jid.startswith("wwr_"):
+            return "WeWorkRemotely"
+        if "jobicy.com" in url or jid.startswith("jobicy_"):
+            return "Jobicy"
+        if "smartrecruiters.com" in url or jid.startswith("sr_"):
+            return "SmartRecruiters"
+        if "greenhouse.io" in url or "stripe.com" in url or jid.startswith("gh_"):
+            return "Greenhouse"
+        if "ashbyhq.com" in url or jid.startswith("ashby_"):
+            return "Ashby"
+        return "RemoteOK / Other"
+
     review_jobs = [r for r in rows if r["status"] in ("DRAFTED", "AWAITING_APPROVAL")]
+    manual_jobs = [r for r in rows if r["status"] == "APPLY_ON_SITE"]
     submitted_jobs = [r for r in rows if r["status"] == "SUBMITTED"]
     captcha_jobs = [r for r in rows if r["status"] == "NEEDS_MANUAL_CAPTCHA"]
-    other_jobs = [r for r in rows if r["status"] not in ("DRAFTED", "AWAITING_APPROVAL", "SUBMITTED")]
+    other_jobs = [
+        r for r in rows
+        if r["status"] not in ("DRAFTED", "AWAITING_APPROVAL", "APPLY_ON_SITE", "SUBMITTED")
+    ]
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Total Jobs", len(rows))
-    m2.metric("Ready for Review", len(review_jobs))
+    m2.metric("Ready for Review", len(review_jobs) + len(manual_jobs))
     m3.metric("Submitted", len(submitted_jobs))
     m4.metric("In Progress / Other", len(other_jobs))
 
-    tab_review, tab_submitted, tab_captcha, tab_all = st.tabs([
-        f"📝 Drafts & Approval ({len(review_jobs)})",
+    tab_manual, tab_review, tab_submitted, tab_captcha, tab_all = st.tabs([
+        f"🔗 Apply Yourself ({len(manual_jobs)})",
+        f"🤖 Auto-Apply Queue ({len(review_jobs)})",
         f"✅ Submitted ({len(submitted_jobs)})",
         f"🛑 Needs CAPTCHA ({len(captcha_jobs)})",
         f"📋 All Jobs ({len(rows)})",
@@ -140,7 +166,7 @@ try:
             score_label = j["score"] if j["score"] is not None else "N/A"
             title = fix_mojibake(j["title"] or "")
             company = fix_mojibake(j["company"] or "")
-            header = f"🏢 {title} @ {company} — {j['status']} (Score: {score_label})"
+            header = f"🏢 [{detect_platform(j)}] {title} @ {company} — {j['status']} (Score: {score_label})"
             with st.expander(header):
                 st.markdown(f"**Status:** `{j['status']}` | **Updated:** `{j['updated_at']}`")
                 if j["rationale"]:
@@ -156,6 +182,23 @@ try:
                     for a in answers:
                         st.write(f"**❓ {a.get('question', 'Question')}**")
                         st.info(a.get("answer", ""))
+
+    with tab_manual:
+        platforms = sorted({detect_platform(j) for j in manual_jobs})
+        selected_platform = st.selectbox(
+            "Filter by Platform",
+            ["All Platforms"] + platforms,
+            key="manual_platform_filter",
+        )
+        filtered_manual = (
+            manual_jobs
+            if selected_platform == "All Platforms"
+            else [j for j in manual_jobs if detect_platform(j) == selected_platform]
+        )
+        render_job_list(
+            filtered_manual,
+            "No portal internships/jobs in APPLY_ON_SITE yet—they appear right after the next workflow run!",
+        )
 
     with tab_review:
         render_job_list(

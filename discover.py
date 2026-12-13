@@ -1,4 +1,5 @@
 import html
+import xml.etree.ElementTree as ET
 import requests
 from db import get_db
 from job_utils import (
@@ -334,13 +335,220 @@ def discover_jobspy(con) -> int:
     return new
 
 
+def discover_unstop(con) -> int:
+    """Fetch India internships and entry-level tech jobs from Unstop's public JSON API."""
+    new = 0
+    endpoints = [
+        ("internships", "software", True),
+        ("internships", "java", True),
+        ("internships", "python", True),
+        ("internships", "backend", True),
+        ("jobs", "software developer", False),
+    ]
+    for opp_type, term, is_intern in endpoints:
+        api_url = (
+            f"https://unstop.com/api/public/opportunity/search-result"
+            f"?opportunity={opp_type}&per_page=25&searchTerm={term}"
+        )
+        try:
+            r = requests.get(api_url, headers=HEADERS, timeout=12)
+            if r.status_code != 200:
+                continue
+            items = ((r.json().get("data") or {}).get("data")) or []
+            for j in items:
+                title = (j.get("title") or "").strip()
+                if is_intern and title and "intern" not in title.lower():
+                    title = f"{title} Internship"
+                pub = (j.get("public_url") or "").lstrip("/")
+                if not pub:
+                    continue
+                url = f"https://unstop.com/{pub}"
+                org = (j.get("organisation") or {}).get("name", "Unknown")
+                jd = j.get("jobDetail") or {}
+                is_wfh = jd.get("type") == "wfh" or j.get("region") == "online"
+                locs = jd.get("locations") or []
+                loc = ", ".join(str(x) for x in locs) if locs else ("India (Remote)" if is_wfh else "India")
+                new += _insert_job(
+                    con,
+                    f"unstop_{j.get('id')}",
+                    org,
+                    title,
+                    url,
+                    f"Unstop {opp_type}: {title} at {org} ({loc}).",
+                    location=loc,
+                    is_remote=is_wfh,
+                )
+        except Exception as e:
+            print(f"Unstop ({opp_type}/{term}) skipped: {e}")
+    return new
+
+
+def discover_internshala(con) -> int:
+    """Fetch India backend/Java/Python/software internships from Internshala."""
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        return 0
+
+    new = 0
+    urls = [
+        "https://internshala.com/internships/backend-development,java,python-internship/",
+        "https://internshala.com/internships/software-development-internship/",
+    ]
+    for page_url in urls:
+        try:
+            r = requests.get(page_url, headers=HEADERS, timeout=15)
+            if r.status_code != 200:
+                continue
+            soup = BeautifulSoup(r.text, "html.parser")
+            for card in soup.select("div.individual_internship"):
+                link_el = card.select_one("a.job-title-href")
+                if not link_el:
+                    continue
+                title = link_el.get_text(" ", strip=True)
+                if title and "intern" not in title.lower():
+                    title = f"{title} Internship"
+                href = link_el.get("href") or ""
+                if not href:
+                    continue
+                full_url = href if href.startswith("http") else f"https://internshala.com{href}"
+                comp_el = card.select_one(".company-name")
+                company = comp_el.get_text(" ", strip=True) if comp_el else "Unknown"
+                loc_el = card.select_one(".locations a, .location_link")
+                loc = loc_el.get_text(" ", strip=True) if loc_el else "India"
+                is_wfh = "work from home" in loc.lower()
+                if is_wfh:
+                    loc = "India (Work From Home)"
+                slug = href.split("?")[0].rstrip("/").split("/")[-1]
+                new += _insert_job(
+                    con,
+                    f"internshala_{slug}",
+                    company,
+                    title,
+                    full_url.split("?")[0],
+                    f"Internshala internship: {title} at {company} ({loc}).",
+                    location=loc,
+                    is_remote=is_wfh,
+                )
+        except Exception as e:
+            print(f"Internshala ({page_url}) skipped: {e}")
+    return new
+
+
+def discover_jobicy(con) -> int:
+    """Fetch worldwide/APAC remote tech jobs from Jobicy's public JSON API."""
+    new = 0
+    try:
+        r = requests.get("https://jobicy.com/api/v2/remote-jobs?count=50", headers=HEADERS, timeout=15)
+        if r.status_code != 200:
+            return 0
+        for j in r.json().get("jobs", []):
+            new += _insert_job(
+                con,
+                f"jobicy_{j.get('id')}",
+                j.get("companyName", "Unknown"),
+                j.get("jobTitle", ""),
+                j.get("url", ""),
+                j.get("jobDescription") or j.get("jobExcerpt") or "",
+                location=j.get("jobGeo", "Remote"),
+                is_remote=True,
+            )
+    except Exception as e:
+        print(f"Failed to fetch Jobicy: {e}")
+    return new
+
+
+def discover_wwr(con) -> int:
+    """Fetch remote backend & programming jobs from WeWorkRemotely RSS feeds."""
+    new = 0
+    feeds = [
+        "https://weworkremotely.com/categories/remote-back-end-programming-jobs.rss",
+        "https://weworkremotely.com/categories/remote-programming-jobs.rss",
+    ]
+    for feed_url in feeds:
+        try:
+            r = requests.get(feed_url, headers=HEADERS, timeout=15)
+            if r.status_code != 200:
+                continue
+            root = ET.fromstring(r.text)
+            for item in root.findall(".//item"):
+                raw_title = (item.findtext("title") or "").strip()
+                if ": " in raw_title:
+                    company, title = raw_title.split(": ", 1)
+                else:
+                    company, title = "Unknown", raw_title
+                link = (item.findtext("link") or "").split("?")[0]
+                region = (item.findtext("region") or "Remote").strip()
+                desc = item.findtext("description") or ""
+                slug = link.rstrip("/").split("/")[-1]
+                if not slug:
+                    continue
+                new += _insert_job(
+                    con,
+                    f"wwr_{slug}",
+                    company,
+                    title,
+                    link,
+                    desc,
+                    location=region,
+                    is_remote=True,
+                )
+        except Exception as e:
+            print(f"WWR ({feed_url}) skipped: {e}")
+    return new
+
+
+def discover_smartrecruiters(con) -> int:
+    """Fetch India/remote engineering jobs from SmartRecruiters public API."""
+    new = 0
+    companies = ["BoschGroup", "PublicisSapient", "ServiceNow"]
+    for company in companies:
+        try:
+            r = requests.get(
+                f"https://api.smartrecruiters.com/v1/companies/{company}/postings?limit=50",
+                headers=HEADERS,
+                timeout=12,
+            )
+            if r.status_code != 200:
+                continue
+            for j in r.json().get("content", []):
+                loc_obj = j.get("location") or {}
+                country = (loc_obj.get("country") or "").lower()
+                is_remote = bool(loc_obj.get("remote"))
+                full_loc = loc_obj.get("fullLocation") or loc_obj.get("city") or ("India" if country == "in" else "")
+                if country == "in" and "india" not in full_loc.lower():
+                    full_loc = f"{full_loc}, India".strip(", ")
+                pid = j.get("id")
+                if not pid:
+                    continue
+                apply_url = f"https://jobs.smartrecruiters.com/{company}/{pid}"
+                new += _insert_job(
+                    con,
+                    f"sr_{company.lower()}_{pid}",
+                    company,
+                    j.get("name", ""),
+                    apply_url,
+                    f"SmartRecruiters posting at {company} ({full_loc}).",
+                    location=full_loc,
+                    is_remote=is_remote,
+                )
+        except Exception as e:
+            print(f"SmartRecruiters ({company}) skipped: {e}")
+    return new
+
+
 def discover():
-    print("Discovering India & remote-worldwide jobs (Greenhouse, Ashby, JobSpy, Remotive, Arbeitnow, Himalayas, RemoteOK)...")
+    print("Discovering India & remote-worldwide jobs across 12 platforms...")
     con = get_db()
     counts = {
         "Greenhouse": discover_greenhouse(con),
         "Ashby": discover_ashby(con),
+        "SmartRecruiters": discover_smartrecruiters(con),
+        "Unstop": discover_unstop(con),
+        "Internshala": discover_internshala(con),
         "JobSpy": discover_jobspy(con),
+        "Jobicy": discover_jobicy(con),
+        "WeWorkRemotely": discover_wwr(con),
         "Remotive": discover_remotive(con),
         "Arbeitnow": discover_arbeitnow(con),
         "Himalayas": discover_himalayas(con),

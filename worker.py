@@ -53,14 +53,50 @@ def cleanup_ineligible():
         con.commit()
         print(f"🔁 Re-queued {cur.rowcount} Stripe roles for retry with updated form & OTP solver.")
 
+    # Move manual-portal jobs out of UNSUPPORTED_FORM / AWAITING_APPROVAL into APPLY_ON_SITE for easy manual applying.
+    portal_rows = con.execute(
+        "SELECT job_id, url FROM applications WHERE status IN ('AWAITING_APPROVAL', 'UNSUPPORTED_FORM')"
+    ).fetchall()
+    moved = 0
+    for pr in portal_rows:
+        if _is_manual_portal(pr["url"] or ""):
+            con.execute(
+                "UPDATE applications SET status='APPLY_ON_SITE', updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+                (pr["job_id"],),
+            )
+            moved += 1
+    if moved:
+        con.commit()
+        print(f"🔗 Moved {moved} portal jobs to APPLY_ON_SITE tab.")
+
+
+MANUAL_PORTAL_HOSTS = (
+    "internshala.com",
+    "unstop.com",
+    "linkedin.com",
+    "indeed.com",
+    "weworkremotely.com",
+    "jobicy.com",
+    "remotive.com",
+    "arbeitnow.com",
+    "himalayas.app",
+    "smartrecruiters.com",
+)
+
+
+def _is_manual_portal(url: str) -> bool:
+    lower = (url or "").lower()
+    return any(host in lower for host in MANUAL_PORTAL_HOSTS)
+
 
 def auto_approve():
     con = get_db()
     jobs = con.execute("SELECT * FROM applications WHERE status='DRAFTED'").fetchall()
     for job in jobs:
         if (job["score"] or 0) >= 60 and is_relevant_title(job["title"] or ""):
-            update_status(con, job["job_id"], "AWAITING_APPROVAL")
-            print(f"✅ Auto-approved {job['title']} @ {job['company']}")
+            target_status = "APPLY_ON_SITE" if _is_manual_portal(job["url"] or "") else "AWAITING_APPROVAL"
+            update_status(con, job["job_id"], target_status)
+            print(f"✅ Approved ({target_status}) {job['title']} @ {job['company']}")
         else:
             update_status(
                 con,
