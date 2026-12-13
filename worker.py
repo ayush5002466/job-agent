@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import json
+from pathlib import Path
 import re
 import subprocess
 import requests
@@ -296,6 +298,46 @@ def run_application_engine():
             print(f"Subprocess error: {e}")
 
 
+def export_extension_jobs():
+    """Export lightweight JSON index for the Chrome/Edge Job Agent floating extension."""
+    con = get_db()
+    rows = con.execute(
+        "SELECT job_id, company, title, url, score, status, draft_answers FROM applications"
+    ).fetchall()
+    counts = {
+        "apply_yourself": sum(1 for r in rows if r["status"] == "APPLY_ON_SITE"),
+        "auto_queue": sum(1 for r in rows if r["status"] in ("DRAFTED", "AWAITING_APPROVAL")),
+        "needs_captcha": sum(1 for r in rows if r["status"] == "NEEDS_MANUAL_CAPTCHA"),
+        "submitted": sum(1 for r in rows if r["status"] == "SUBMITTED"),
+        "total": len(rows),
+    }
+    active = [
+        r for r in rows if r["status"] in ("APPLY_ON_SITE", "AWAITING_APPROVAL", "DRAFTED", "NEEDS_MANUAL_CAPTCHA")
+    ]
+    active.sort(key=lambda r: (r["score"] or 0), reverse=True)
+    jobs_out = []
+    for r in active[:250]:
+        cover = ""
+        try:
+            ans = json.loads(r["draft_answers"] or "[]")
+            if ans and isinstance(ans, list):
+                cover = (ans[0].get("answer") or "")[:2000]
+        except Exception:
+            pass
+        jobs_out.append({
+            "job_id": r["job_id"],
+            "company": r["company"],
+            "title": r["title"],
+            "url": r["url"],
+            "score": r["score"] or 0,
+            "status": r["status"],
+            "cover_letter": cover,
+        })
+    out_path = Path("data/extension_jobs.json")
+    out_path.parent.mkdir(exist_ok=True)
+    out_path.write_text(json.dumps({"counts": counts, "jobs": jobs_out}, ensure_ascii=False), encoding="utf-8")
+
+
 if __name__ == "__main__":
     print("🔄 Starting cycle...")
     discover.discover()
@@ -304,4 +346,5 @@ if __name__ == "__main__":
     answer.draft_for_scored()
     auto_approve()
     run_application_engine()
+    export_extension_jobs()
     print("🏁 Done.")

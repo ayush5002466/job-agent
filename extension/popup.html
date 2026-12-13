@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Job Agent</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; width: 350px; background: #0f172a; color: #f8fafc;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding: 14px;
+    }
+    .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; color: #38bdf8; }
+    .brand img { width: 24px; height: 24px; border-radius: 50%; }
+    .refresh {
+      background: #1e293b; color: #cbd5e1; border: 1px solid #334155;
+      border-radius: 6px; padding: 4px 8px; font-size: 11px; cursor: pointer;
+    }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+    .stat { background: #1e293b; border-radius: 8px; padding: 7px 4px; text-align: center; }
+    .stat b { display: block; font-size: 15px; color: #fff; }
+    .stat span { font-size: 10px; color: #94a3b8; }
+    .btn-fill {
+      width: 100%; background: linear-gradient(135deg, #4f46e5, #06b6d4); color: #fff;
+      border: none; border-radius: 9px; padding: 9px; font-weight: 700; font-size: 13px;
+      cursor: pointer; margin-bottom: 8px;
+    }
+    .btn-dash {
+      width: 100%; background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
+      border-radius: 8px; padding: 7px; font-size: 12px; cursor: pointer; margin-bottom: 10px;
+    }
+    .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+    .tab {
+      flex: 1; background: #1e293b; color: #94a3b8; border: 1px solid #334155;
+      border-radius: 7px; padding: 5px 4px; font-size: 11px; cursor: pointer; text-align: center;
+    }
+    .tab.active { background: #1d4ed8; color: #fff; border-color: #38bdf8; font-weight: 600; }
+    .list { max-height: 230px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .item {
+      display: block; text-decoration: none; background: #1e293b; border: 1px solid #334155;
+      border-radius: 8px; padding: 7px 9px; color: #f8fafc;
+    }
+    .item:hover { border-color: #38bdf8; }
+    .item-title { font-size: 12px; font-weight: 600; color: #e2e8f0; margin-bottom: 2px; }
+    .item-meta { font-size: 10.5px; color: #94a3b8; display: flex; justify-content: space-between; }
+    .empty { font-size: 11.5px; color: #94a3b8; text-align: center; padding: 14px 4px; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div class="brand"><img src="icons/icon48.png" alt="" /> AI Job Agent</div>
+    <button class="refresh" id="refresh-btn">Sync</button>
+  </div>
+  <div class="stats">
+    <div class="stat"><b id="c-apply">-</b><span>Apply Yourself</span></div>
+    <div class="stat"><b id="c-queue">-</b><span>Auto Queue</span></div>
+    <div class="stat"><b id="c-captcha">-</b><span>CAPTCHA</span></div>
+    <div class="stat"><b id="c-sent">-</b><span>Submitted</span></div>
+  </div>
+  <button class="btn-fill" id="fill-tab-btn">Auto-Fill Current Tab & Attach PDF</button>
+  <button class="btn-dash" id="open-dash-btn">Open Full Streamlit Dashboard</button>
+  <div class="tabs">
+    <button class="tab active" data-st="APPLY_ON_SITE">Apply Yourself</button>
+    <button class="tab" data-st="AWAITING_APPROVAL">Auto Queue</button>
+    <button class="tab" data-st="NEEDS_MANUAL_CAPTCHA">CAPTCHA</button>
+  </div>
+  <div class="list" id="job-list"><div class="empty">Loading synced jobs...</div></div>
+  <script src="popup.js"></script>
+</body>
+</html>
