@@ -194,7 +194,7 @@
       q.includes("country") &&
       (q.includes("reside") || q.includes("located") || q.includes("live") || q.includes("residence") || q.includes("working in") || q.includes("anticipate"))
     ) {
-      return pick("india", "remote");
+      return pick("india", "other", "remote");
     }
     if (q.includes("location preference")) {
       return pick("bengaluru", "bangalore", "india", "remote", "hyderabad", "pune");
@@ -202,9 +202,12 @@
     if (q.includes("eligible to work") || q.includes("authorized to work") || q.includes("right to work") || q.includes("permission to work")) {
       return q.includes("india") ? pick("yes") : pick("no");
     }
-    if (q.includes("sponsorship")) return q.includes("india") ? pick("no") : pick("yes");
-    if (q.includes("worked for") || q.includes("worked at") || q.includes("previously employed") || q.includes("ever worked")) {
+    if (q.includes("sponsor")) return q.includes("india") ? pick("no") : pick("yes");
+    if (q.includes("worked for") || q.includes("worked at") || q.includes("previously employed") || q.includes("ever worked") || q.includes("have you ever been employed")) {
       return pick("no");
+    }
+    if (q.includes("whatsapp") || q.includes("text message") || q.includes("sms")) {
+      return pick("no", "yes");
     }
     if (q.includes("currently enrolled") || q.includes("degree programme") || q.includes("return to") || q.includes("available for") || q.includes("confirm")) {
       return pick("yes");
@@ -254,6 +257,9 @@
       return PROFILE.gradYear;
     }
     if (labelLower.includes("graduat")) return `${PROFILE.gradMonth} ${PROFILE.gradYear}`;
+    if (labelLower.includes("if located in the us") || labelLower.includes("if you are in the us")) {
+      return "N/A (Based in India)";
+    }
     if (labelLower.includes("city")) return PROFILE.city;
     if (labelLower.includes("country")) return PROFILE.country;
     if (labelLower.includes("location") || labelLower.includes("current address") || labelLower.includes("reside")) {
@@ -328,50 +334,57 @@
 
   async function fillReactComboboxes() {
     let count = 0;
-    const boxes = Array.from(document.querySelectorAll("input[role='combobox']"));
+    const boxes = Array.from(
+      document.querySelectorAll("input[role='combobox'], button[aria-haspopup='listbox'], [role='combobox']:not(input)")
+    );
+    const optSelector =
+      "div[role='option'], li[role='option'], [role='listbox'] [role='option'], [id*='react-select'][id*='option'], [class*='select__option']";
+
     for (const cb of boxes) {
       if (!isVisible(cb)) continue;
       const label = getFieldLabel(cb);
       const qLower = label.toLowerCase();
       if (!label || shouldSkipQuestion(qLower)) continue;
 
-      const control = cb.closest("[class*='control']") || cb.closest(".select-shell");
+      const control = cb.closest("[class*='control']") || cb.closest(".select-shell") || cb;
       const ctrlText = (control ? control.innerText : "").trim();
-      if (ctrlText && !/^select\b/i.test(ctrlText) && !ctrlText.includes("Select...")) continue;
+      if (ctrlText && !/^select\b/i.test(ctrlText) && !ctrlText.includes("Select...") && !ctrlText.includes("Choose")) continue;
 
       try {
-        (control || cb).dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-        (control || cb).click();
+        cb.focus();
+        if (cb.tagName === "INPUT") {
+          cb.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", keyCode: 40, which: 40, bubbles: true }));
+        } else {
+          cb.click();
+        }
         await new Promise((r) => setTimeout(r, 280));
 
-        const opts = Array.from(
-          document.querySelectorAll("div[role='option'], [id*='react-select'][id*='option'], [class*='select__option']")
-        ).filter(isVisible);
-
+        let opts = Array.from(document.querySelectorAll(optSelector)).filter(isVisible);
         if (!opts.length) {
-          if (qLower.includes("country") || qLower.includes("location")) {
-            setNativeValue(cb, "India");
-            await new Promise((r) => setTimeout(r, 320));
-          }
+          control.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+          await new Promise((r) => setTimeout(r, 280));
+          opts = Array.from(document.querySelectorAll(optSelector)).filter(isVisible);
         }
 
-        const refreshed = Array.from(
-          document.querySelectorAll("div[role='option'], [id*='react-select'][id*='option'], [class*='select__option']")
-        ).filter(isVisible);
-        if (!refreshed.length) continue;
+        if (!opts.length && cb.tagName === "INPUT" && (qLower.includes("country") || qLower.includes("location"))) {
+          setNativeValue(cb, "India");
+          await new Promise((r) => setTimeout(r, 320));
+          opts = Array.from(document.querySelectorAll(optSelector)).filter(isVisible);
+        }
+        if (!opts.length) continue;
 
-        const texts = refreshed.map((o) => (o.innerText || "").trim()).filter(Boolean);
+        const texts = opts.map((o) => (o.innerText || "").trim()).filter(Boolean);
         let choice = chooseOptionText(label, texts);
-        if (!choice && qLower.includes("location") && refreshed.length > 0) {
+        if (!choice && qLower.includes("location") && opts.length > 0) {
           choice = texts.find((t) => t.toLowerCase().includes("india")) || texts[0];
         }
-        const target = choice ? refreshed.find((o) => (o.innerText || "").trim() === choice) : null;
+        const target = choice ? opts.find((o) => (o.innerText || "").trim() === choice) : null;
         if (target) {
           target.click();
           count++;
           await new Promise((r) => setTimeout(r, 150));
         } else {
-          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true }));
         }
       } catch (_) {}
     }
@@ -500,8 +513,16 @@
     return { filled, resumes };
   }
 
+  let totalFilledThisRun = 0;
+  let totalResumesThisRun = 0;
+
   async function runAutofillEverywhere() {
+    totalFilledThisRun = 0;
+    totalResumesThisRun = 0;
+    updateDrawerStatus("Filling application fields...");
     const res = await autofillCurrentDocument();
+    totalFilledThisRun += res.filled;
+    totalResumesThisRun += res.resumes;
     // Broadcast to any embedded ATS iframes (e.g. Stripe / Brex embedded Greenhouse)
     for (const frame of document.querySelectorAll("iframe")) {
       try {
@@ -511,11 +532,13 @@
         );
       } catch (_) {}
     }
-    updateDrawerStatus(
-      res.filled > 0 || res.resumes > 0
-        ? `Filled ${res.filled} fields · ${res.resumes > 0 ? "Resume attached!" : "Check resume upload"}`
-        : "Form fields already filled or page uses custom inputs — use Quick Copy below."
-    );
+    setTimeout(() => {
+      updateDrawerStatus(
+        totalFilledThisRun > 0 || totalResumesThisRun > 0
+          ? `Filled ${totalFilledThisRun} fields · ${totalResumesThisRun > 0 ? "Resume attached!" : "Check resume upload"}`
+          : "Form fields already filled or page uses custom inputs — use Quick Copy below."
+      );
+    }, 350);
   }
 
   function updateDrawerStatus(msg) {
@@ -609,7 +632,7 @@
             <button class="ja-copy" id="cp-portfolio">Copy Portfolio</button>
             <button class="ja-copy" id="cp-cover" style="grid-column:span 2;">Copy Tailored Cover Letter</button>
           </div>
-          <div class="ja-counts">
+          <div class="ja-counts" id="ja-counts">
             <span>Apply: ${counts.apply_yourself ?? "-"}</span>
             <span>Queue: ${counts.auto_queue ?? "-"}</span>
             <span>CAPTCHA: ${counts.needs_captcha ?? "-"}</span>
@@ -649,10 +672,21 @@
     shadow.getElementById("cp-cover").addEventListener("click", (e) => copyValue(coverText, e.target));
   }
 
-  // Child iframe listener (fills Greenhouse embeds inside Stripe/Brex/etc.)
+  // Child iframe listener (fills Greenhouse embeds inside Stripe/Brex/etc. and reports back)
   window.addEventListener("message", async (event) => {
     if (event.data?.type === "JOB_AGENT_FILL") {
-      await autofillCurrentDocument(event.data.coverLetter || null);
+      const res = await autofillCurrentDocument(event.data.coverLetter || null);
+      try {
+        window.top.postMessage({ type: "JOB_AGENT_FILL_RESULT", filled: res.filled, resumes: res.resumes }, "*");
+      } catch (_) {}
+    } else if (window === window.top && event.data?.type === "JOB_AGENT_FILL_RESULT") {
+      totalFilledThisRun += Number(event.data.filled || 0);
+      totalResumesThisRun += Number(event.data.resumes || 0);
+      updateDrawerStatus(
+        totalFilledThisRun > 0 || totalResumesThisRun > 0
+          ? `Filled ${totalFilledThisRun} fields · ${totalResumesThisRun > 0 ? "Resume attached!" : "Check resume upload"}`
+          : "Form fields already filled or page uses custom inputs — use Quick Copy below."
+      );
     }
   });
 
@@ -670,10 +704,20 @@
     }
   });
 
+  function refreshDrawerCounts() {
+    if (!shadow || !cachedJobsData?.counts) return;
+    const c = cachedJobsData.counts;
+    const el = shadow.getElementById("ja-counts");
+    if (el) {
+      el.innerHTML = `<span>Apply: ${c.apply_yourself ?? "-"}</span><span>Queue: ${c.auto_queue ?? "-"}</span><span>CAPTCHA: ${c.needs_captcha ?? "-"}</span><span>Sent: ${c.submitted ?? "-"}</span>`;
+    }
+  }
+
   function init() {
     chrome.runtime.sendMessage({ type: "GET_JOB_DATA" }, (resp) => {
       if (resp?.ok) cachedJobsData = resp.data;
       renderWidget(false);
+      refreshDrawerCounts();
     });
     // Fallback render in case message response takes longer on slow tabs
     setTimeout(() => renderWidget(false), 1200);
