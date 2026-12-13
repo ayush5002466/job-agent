@@ -6,6 +6,7 @@ try:
 except ImportError:
     pass
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,71 @@ from job_utils import fix_mojibake, load_profile
 GITHUB_REPO = os.getenv("GITHUB_REPO", "ayush5002466/job-agent")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 REMOTE_DB_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data/applications.db"
+OVERRIDES_PATH = Path("data/manual_overrides.json")
+
+
+def _load_overrides() -> dict[str, str]:
+    try:
+        if OVERRIDES_PATH.exists():
+            data = json.loads(OVERRIDES_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _get_github_token() -> str:
+    tok = os.getenv("GITHUB_TOKEN", "")
+    if not tok:
+        try:
+            tok = st.secrets.get("GITHUB_TOKEN", "")
+        except Exception:
+            tok = ""
+    return tok
+
+
+def _push_overrides_to_github(overrides: dict[str, str]) -> None:
+    token = _get_github_token()
+    if not token:
+        return
+    api_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/data/manual_overrides.json"
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    try:
+        r_get = requests.get(f"{api_url}?ref={GITHUB_BRANCH}", headers=headers, timeout=8)
+        sha = r_get.json().get("sha") if r_get.status_code == 200 else None
+        content_b64 = base64.b64encode(json.dumps(overrides, indent=2).encode("utf-8")).decode("ascii")
+        payload = {"message": "chore: sync manual application status", "content": content_b64, "branch": GITHUB_BRANCH}
+        if sha:
+            payload["sha"] = sha
+        requests.put(api_url, headers=headers, json=payload, timeout=10)
+    except Exception:
+        pass
+
+
+def _save_manual_status(job_id: str, new_status: str) -> None:
+    overrides = _load_overrides()
+    overrides[job_id] = new_status
+    OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    OVERRIDES_PATH.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
+    con = get_db()
+    con.execute(
+        "UPDATE applications SET status=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+        (new_status, job_id),
+    )
+    con.commit()
+    _push_overrides_to_github(overrides)
+
+
+def _apply_overrides_to_db() -> None:
+    overrides = _load_overrides()
+    if not overrides or not DB.exists():
+        return
+    con = get_db()
+    for jid, st_val in overrides.items():
+        if st_val in ("SUBMITTED", "REJECTED"):
+            con.execute("UPDATE applications SET status=? WHERE job_id=?", (st_val, jid))
+    con.commit()
 
 st.set_page_config(page_title="Job Agent Dashboard", page_icon="🤖", layout="wide")
 
@@ -78,6 +144,7 @@ if not DB.exists():
     sync_remote_db.clear()
 
 synced, sync_msg = sync_remote_db(REMOTE_DB_URL)
+_apply_overrides_to_db()
 if synced:
     st.caption(f"✅ {sync_msg}")
 else:
@@ -192,7 +259,7 @@ try:
         f"📋 All Jobs ({len(rows)})",
     ])
 
-    def render_job_list(job_list, empty_message: str) -> None:
+    def render_job_list(job_list, empty_message: str, key_prefix: str = "all", allow_actions: bool = False) -> None:
         if not job_list:
             st.info(empty_message)
             return
@@ -207,6 +274,16 @@ try:
                     st.markdown(f"**Rationale:** {j['rationale']}")
                 if j["url"]:
                     st.markdown(f"**URL:** [Open Job Posting]({j['url']})")
+                if allow_actions:
+                    b1, b2 = st.columns(2)
+                    with b1:
+                        if st.button("✅ Mark Submitted", key=f"sub_{key_prefix}_{j['job_id']}", use_container_width=True):
+                            _save_manual_status(j["job_id"], "SUBMITTED")
+                            st.rerun()
+                    with b2:
+                        if st.button("🗑️ Closed / Remove", key=f"rej_{key_prefix}_{j['job_id']}", use_container_width=True):
+                            _save_manual_status(j["job_id"], "REJECTED")
+                            st.rerun()
                 st.divider()
                 st.write("### 📝 Drafted Answers")
                 answers = json.loads(j["draft_answers"] or "[]")
@@ -245,16 +322,20 @@ try:
         render_job_list(
             filtered_manual,
             "No portal internships/jobs match this filter yet.",
+            key_prefix="manual",
+            allow_actions=True,
         )
 
     with tab_review:
         render_job_list(
             review_jobs,
             "No drafts in DRAFTED or AWAITING_APPROVAL status yet.",
+            key_prefix="review",
+            allow_actions=True,
         )
 
     with tab_submitted:
-        render_job_list(submitted_jobs, "No submitted applications yet.")
+        render_job_list(submitted_jobs, "No submitted applications yet.", key_prefix="submitted")
 
     with tab_captcha:
         c_col1, c_col2 = st.columns([2, 1])
@@ -286,6 +367,8 @@ try:
         render_job_list(
             filtered_captcha,
             "No CAPTCHA-gated internships match this filter (uncheck the box above to see all roles).",
+            key_prefix="captcha",
+            allow_actions=True,
         )
 
     with tab_all:

@@ -123,7 +123,7 @@
 
     if (container) {
       const qLbl = container.querySelector(
-        "label, legend, [class*='label' i], [class*='questionTitle' i], [class*='question_heading' i], h3, h4, h5"
+        "label, legend, [class*='label' i], [class*='questionTitle' i], [class*='question_heading' i], [class*='title' i], p, h3, h4, h5"
       );
       if (qLbl && qLbl.innerText && qLbl !== el) {
         parts.push(qLbl.innerText);
@@ -168,7 +168,11 @@
     } else {
       el.value = value;
     }
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+    try {
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: String(value) }));
+    } catch (_) {
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }
     el.dispatchEvent(new Event("change", { bubbles: true }));
     el.dispatchEvent(new Event("blur", { bubbles: true }));
     return true;
@@ -179,6 +183,11 @@
       qLower.includes("high school") ||
       qLower.includes("native language") ||
       qLower.includes("mathematics") ||
+      qLower.includes("degree result") ||
+      qLower.includes("expected result") ||
+      qLower.includes("classification") ||
+      qLower.includes("percentage") ||
+      qLower.includes("marks") ||
       qLower.includes("gpa") ||
       qLower.includes("cgpa") ||
       qLower.includes("sat ") ||
@@ -274,14 +283,20 @@
   function answerForTextInput(el, labelLower) {
     if (isSensitiveDemographic(labelLower) || isGradeOrRankQuestion(labelLower)) return null;
     if (labelLower.includes("search") && !labelLower.includes("location")) return null;
+    if (labelLower.includes("if located in the us") || labelLower.includes("if you are in the us")) {
+      return "N/A (Based in India)";
+    }
+    if (labelLower.length > 90 || /\b(explain|describe|justify|favorite|why did you)\b/.test(labelLower)) {
+      return null;
+    }
     const type = (el.type || "text").toLowerCase();
 
     if (type === "email" || labelLower.includes("email")) return PROFILE.email;
     if (type === "tel" || labelLower.includes("phone") || labelLower.includes("mobile")) {
       return el.maxLength === 10 ? PROFILE.phoneLocal : PROFILE.phone;
     }
-    if (labelLower.includes("if located in the us") || labelLower.includes("if you are in the us")) {
-      return "N/A (Based in India)";
+    if (labelLower.includes("current or previous employer") || labelLower.includes("current company") || labelLower.includes("employer") || labelLower.includes("company name")) {
+      return PROFILE.employer;
     }
     if (labelLower.includes("first name") || labelLower.includes("given name") || labelLower.includes("fname")) {
       return PROFILE.firstName;

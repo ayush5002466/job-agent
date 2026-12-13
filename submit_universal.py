@@ -479,6 +479,10 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
 
             if itype == "date":
                 val = "2028-06-01"
+            elif "if located in the us" in q_lower or "if you are in the us" in q_lower:
+                val = "N/A (Based in India)"
+            elif len(q_text) > 95:
+                val = _ask_groq_text(q_text, job, profile)
             elif "linkedin" in q_lower:
                 val = (profile.get("links") or {}).get("portfolio", "https://github.com/ayush5002466")
             elif "github" in q_lower:
@@ -494,7 +498,7 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
             elif "notice" in q_lower:
                 val = "Immediate"
             elif "city" in q_lower:
-                val = "N/A (Based in India)" if ("if located in the us" in q_lower or "if you are in the us" in q_lower) else "Kanpur, India"
+                val = "Kanpur, India"
             else:
                 val = _ask_groq_text(q_text, job, profile)
 
@@ -561,9 +565,10 @@ async def fill_required_checkboxes(page):
 
 
 async def fill_all_textareas(page, job: dict, profile: dict, answers: list):
-    """Fill every visible empty textarea with pre-drafted answer or tailored Groq response."""
+    """Fill visible empty textareas with question-specific or pre-drafted responses without spamming duplicates."""
     textareas = page.locator("textarea")
     count = await textareas.count()
+    used_cover = False
     for i in range(count):
         ta = textareas.nth(i)
         try:
@@ -575,13 +580,15 @@ async def fill_all_textareas(page, job: dict, profile: dict, answers: list):
 
             q_label = await ta.evaluate(
                 """(el) => {
-                    const container = el.closest('[class*="field"], [class*="question"], div');
-                    const lbl = container ? container.querySelector('label') : null;
+                    const container = el.closest('[class*="field"], [class*="question"], fieldset, div');
+                    const lbl = container ? container.querySelector('label, legend, [class*="title"], h4, p') : null;
                     return (lbl ? lbl.innerText : (el.getAttribute('aria-label') || '')).trim();
                 }"""
             )
-            if i == 0 and answers and ("cover" in q_label.lower() or "additional" in q_label.lower() or not q_label):
+            ql = q_label.lower()
+            if not used_cover and answers and ("cover" in ql or "additional" in ql or not ql):
                 text = answers[0].get("answer", "")
+                used_cover = True
             else:
                 text = _ask_groq_text(q_label or "Why are you interested in this role?", job, profile)
 

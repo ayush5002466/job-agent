@@ -99,6 +99,17 @@ def _check_portal_live(row) -> tuple[str, str]:
 def cleanup_ineligible():
     """Reject closed, fake, unpaid, WeWorkRemotely, duplicate, foreign, or Lever listings."""
     con = get_db()
+    overrides_path = Path("data/manual_overrides.json")
+    if overrides_path.exists():
+        try:
+            overrides = json.loads(overrides_path.read_text(encoding="utf-8"))
+            if isinstance(overrides, dict):
+                for jid, st_val in overrides.items():
+                    if st_val in ("SUBMITTED", "REJECTED"):
+                        con.execute("UPDATE applications SET status=? WHERE job_id=?", (st_val, jid))
+                con.commit()
+        except Exception:
+            pass
     rows = con.execute(
         """SELECT job_id, company, title, url, description
            FROM applications
