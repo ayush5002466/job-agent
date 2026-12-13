@@ -44,8 +44,14 @@ def _deterministic_option(question: str, options: list[str]) -> str:
 
     if "phone country" in q:
         return pick("india (+91)", "india")
-    if "country" in q and ("reside" in q or "located" in q or "live" in q or "residence" in q or "working in" in q or "anticipate" in q):
-        return pick("india", "remote")
+    if "nationality" in q:
+        return pick("india", "indian", "other")
+    if "country" in q and ("reside" in q or "located" in q or "live" in q or "residence" in q or "work" in q or "anticipate" in q):
+        return pick("india", "other", "remote")
+    if "how many companies" in q:
+        return pick("0", "none")
+    if any(k in q for k in ("plagiarism", "own words", "only my own", "privacy", "terms", "willing", "commit to this")):
+        return pick("yes", "i agree", "agree", "accept", "acknowledge", "confirm")
     if "location preference" in q:
         return pick("bengaluru", "bangalore", "india", "remote", "hyderabad", "pune") or options[0]
     if "location(s) you selected" in q or "previous response" in q:
@@ -488,7 +494,7 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
             elif "notice" in q_lower:
                 val = "Immediate"
             elif "city" in q_lower:
-                val = "Kanpur, India"
+                val = "N/A (Based in India)" if ("if located in the us" in q_lower or "if you are in the us" in q_lower) else "Kanpur, India"
             else:
                 val = _ask_groq_text(q_text, job, profile)
 
@@ -542,7 +548,7 @@ async def fill_required_checkboxes(page):
                 elif ("cohort" in g_text or "term" in g_text or "available" in g_text or "start" in g_text) and any(c in lbl for c in ("2028", "summer", "may", "june")):
                     await boxes.nth(k).check(force=True, timeout=2000)
                     picked += 1
-                elif "profile type" in g_text and any(c in lbl for c in ("backend", "api", "infrastructure", "platform", "full")):
+                elif ("kinds of projects" in g_text or "most excited" in g_text or "profile type" in g_text) and any(c in lbl for c in ("server", "cloud", "performance", "backend", "api", "infrastructure", "platform", "full")):
                     await boxes.nth(k).check(force=True, timeout=2000)
                     picked += 1
                 if picked >= limit:
