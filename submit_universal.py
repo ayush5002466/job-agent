@@ -103,12 +103,29 @@ HONESTY & ACCURACY RULES:
 - Degree: Bachelor's Degree; Discipline: Computer Science.
 - For availability/summer internship 2027 questions: candidate is available for Summer 2027 (May-July) and currently enrolled returning to school.
 - For work authorization in US/UK/EU/Portugal/non-India countries: answer No (and Yes to requiring visa/immigration sponsorship). For India: answer Yes.
-- For "worked at <company> before?": answer No.
+- For "worked at <company> before?" or previous employee questions: answer No.
+- For "country or countries you anticipate working in": answer India.
+- For "when are you available to start full-time?": answer May 2028 or Immediately/Flexible if intern.
 - For "how did you hear about this job?": prefer "Job Board", "Website", "LinkedIn", or "Other".
 - For engineering area/interest preferences: prefer Backend, Infrastructure, Platform, Distributed Systems, or Open.
 - Return ONLY the exact string of one item from OPTIONS.
 
 Return JSON only: {{"choice": "exact option string"}}"""
+
+    q_low = (question or "").lower()
+    if any(k in q_low for k in ("worked for", "ever worked", "previously employed", "been employed by")):
+        for opt in options:
+            if opt.strip().lower().startswith("no") or "not " in opt.lower():
+                return opt
+    if "country" in q_low and any(k in q_low for k in ("anticipate working", "reside", "located", "work from")):
+        for opt in options:
+            if "india" in opt.lower():
+                return opt
+    if any(k in q_low for k in ("available to start", "start date", "when can you start")):
+        for token in ("2028", "may 2027", "summer 2027", "immediate", "flexible", "asap"):
+            for opt in options:
+                if token in opt.lower():
+                    return opt
 
     try:
         choice = chat_json_with_fallback(client, prompt).get("choice", "")
@@ -124,6 +141,17 @@ Return JSON only: {{"choice": "exact option string"}}"""
 
 def _ask_groq_text(question: str, job: dict, profile: dict) -> str:
     """Draft a short genuine answer for an extra required text/textarea question."""
+    q_low = (question or "").lower()
+    if any(k in q_low for k in ("available to start", "start date", "when can you start")):
+        is_intern = "intern" in (job.get("title") or "").lower()
+        return (
+            "Available May-July 2027 for summer internship (B.Tech CSE graduating May 2028)."
+            if is_intern
+            else "May 2028 (graduating B.Tech CSE; available earlier for internships)."
+        )
+    if "country" in q_low and any(k in q_low for k in ("anticipate working", "reside", "work from", "located")):
+        return "India"
+
     client = _get_groq_client()
     if not client:
         return (

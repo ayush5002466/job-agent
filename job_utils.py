@@ -10,6 +10,74 @@ except ImportError:
 
 PROFILE_PATH = Path("profile.yaml")
 
+MNC_BRAND_HINTS = (
+    "amazon", "oracle", "cisco", "salesforce", "adobe", "atlassian",
+    "bosch", "wise", "experian", "western digital", "continental",
+    "servicenow", "publicis sapient", "databricks", "okta", "zscaler",
+    "stripe", "mongodb", "twilio", "rubrik", "gitlab", "coinbase",
+    "airbnb", "toast", "pure storage", "samsara", "anthropic", "waymo",
+    "block", "nutanix", "veeva", "paytm", "meesho", "cred", "coupa",
+    "openai", "notion", "vercel", "supabase", "linear", "microsoft",
+    "google", "nvidia", "sap", "ibm", "intel", "walmart", "paypal",
+    "visa", "mastercard", "qualcomm", "uber", "figma", "cloudflare", "robinhood",
+)
+
+SKILL_CATALOG = [
+    ("Java", r"\bjava\b"),
+    ("Spring Boot", r"\bspring(?:\s+boot|\s+data|\s+jpa)?\b"),
+    ("PostgreSQL", r"\bpostgres(?:ql)?\b"),
+    ("SQL", r"\bsql\b"),
+    ("Python", r"\bpython\b"),
+    ("Docker", r"\bdocker(?:\s+compose)?\b"),
+    ("REST API", r"\brest(?:ful)?\s*apis?|\bapis?\b"),
+    ("Playwright", r"\bplaywright\b"),
+    ("GitHub Actions / CI", r"\b(?:github\s+actions|ci/cd)\b"),
+    ("JUnit / Testing", r"\b(?:junit|unit\s+tests?)\b"),
+    ("Linux", r"\blinux\b"),
+    ("Backend / Systems", r"\b(?:backend|back-end|microservices?|distributed\s+systems?)\b"),
+    ("Kubernetes", r"\bkubernetes|\bk8s\b"),
+    ("AWS / Cloud", r"\b(?:aws|gcp|azure|cloud)\b"),
+    ("Kafka / Queues", r"\b(?:kafka|rabbitmq|queues?)\b"),
+    ("Redis", r"\bredis\b"),
+    ("Golang", r"\bgolang\b"),
+    ("TypeScript / JS", r"\b(?:typescript|javascript|node\.?js)\b"),
+    ("React", r"\breact\b"),
+    ("GraphQL", r"\bgraphql\b"),
+]
+
+
+def is_big_mnc(company: str) -> bool:
+    """Return True if company name matches a known Big MNC or major global/India tech employer."""
+    comp = fix_mojibake(company or "").lower()
+    return any(m in comp for m in MNC_BRAND_HINTS)
+
+
+def analyze_skill_match(title: str, description: str, profile: dict | None = None) -> tuple[list[str], list[str]]:
+    """Compare job requirements against candidate skills; returns (matched_skills, jd_extras)."""
+    text = fix_mojibake(f"{title or ''} {description or ''}").lower()
+    cand_parts = [
+        "java spring boot postgresql sql python docker rest api playwright github actions junit linux backend microservices"
+    ]
+    if isinstance(profile, dict):
+        skills_val = profile.get("skills")
+        if isinstance(skills_val, dict):
+            for v in skills_val.values():
+                cand_parts.append(str(v))
+        elif skills_val:
+            cand_parts.append(str(skills_val))
+    cand_text = " ".join(cand_parts).lower()
+
+    matched: list[str] = []
+    extras: list[str] = []
+    for label, pat in SKILL_CATALOG:
+        if not re.search(pat, text, re.IGNORECASE):
+            continue
+        if re.search(pat, cand_text, re.IGNORECASE):
+            matched.append(label)
+        else:
+            extras.append(label)
+    return matched, extras
+
 # Word-boundary rules so "intern" never matches "internal" or "international".
 TECH_ROLE_RE = re.compile(
     r"\b("

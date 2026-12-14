@@ -1012,6 +1012,7 @@ def discover_mnc_careers(con) -> int:
         ("Wise", "Wise"),
         ("Experian", "Experian"),
         ("WesternDigital", "Western Digital"),
+        ("Continental", "Continental"),
         ("PublicisSapient", "Publicis Sapient"),
         ("ServiceNow", "ServiceNow"),
     ]
@@ -1048,10 +1049,21 @@ def discover_mnc_careers(con) -> int:
         except Exception as e:
             print(f"SmartRecruiters IN ({company_slug}) skipped: {e}")
 
-    # 6. Additional Greenhouse MNC board (Toast)
-    try:
-        r = requests.get("https://boards-api.greenhouse.io/v1/boards/toast/jobs?content=true", timeout=12)
-        if r.status_code == 200:
+    # 6. Additional Greenhouse MNC & global tech boards
+    mnc_greenhouse_boards = [
+        ("toast", "Toast"),
+        ("purestorage", "Pure Storage"),
+        ("samsara", "Samsara"),
+        ("anthropic", "Anthropic"),
+        ("waymo", "Waymo"),
+        ("block", "Block"),
+        ("nutanix", "Nutanix"),
+    ]
+    for token, company in mnc_greenhouse_boards:
+        try:
+            r = requests.get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true", timeout=12)
+            if r.status_code != 200:
+                continue
             for j in r.json().get("jobs", []):
                 loc_name = (j.get("location") or {}).get("name", "")
                 posted = (j.get("updated_at") or j.get("first_published") or "")[:10]
@@ -1059,26 +1071,123 @@ def discover_mnc_careers(con) -> int:
                 raw_desc = prefix + html.unescape(j.get("content", "") or "")
                 new += _insert_job(
                     con,
-                    f"gh_toast_{j.get('id')}",
-                    "Toast",
+                    f"gh_{token}_{j.get('id')}",
+                    company,
                     j.get("title", ""),
                     j.get("absolute_url", ""),
                     raw_desc,
                     location=loc_name,
                 )
-    except Exception as e:
-        print(f"Greenhouse MNC (toast) skipped: {e}")
+        except Exception as e:
+            print(f"Greenhouse MNC ({token}) skipped: {e}")
+
+    # 7. Verified no-CAPTCHA Ashby expansion boards (direct auto-submit boost)
+    extra_ashby_boards = [
+        ("notion", "Notion"),
+        ("openai", "OpenAI"),
+        ("supabase", "Supabase"),
+        ("render", "Render"),
+        ("vanta", "Vanta"),
+        ("livekit", "LiveKit"),
+        ("coder", "Coder"),
+        ("resend", "Resend"),
+        ("replit", "Replit"),
+        ("linear", "Linear"),
+        ("posthog", "PostHog"),
+        ("deepgram", "Deepgram"),
+        ("modal", "Modal"),
+        ("sentry", "Sentry"),
+        ("motherduck", "MotherDuck"),
+        ("harvey", "Harvey"),
+        ("pika", "Pika"),
+        ("runway", "Runway"),
+    ]
+    for token, company in extra_ashby_boards:
+        try:
+            r = requests.get(f"https://api.ashbyhq.com/posting-api/job-board/{token}", timeout=10)
+            if r.status_code != 200:
+                continue
+            for j in r.json().get("jobs", []):
+                url = j.get("applyUrl") or j.get("jobUrl") or ""
+                desc = j.get("descriptionPlain") or j.get("descriptionHtml") or ""
+                loc = str(j.get("location") or "")
+                posted = (j.get("publishedAt") or "")[:10]
+                prefix = f"[Posted: {posted}] " if posted else ""
+                new += _insert_job(
+                    con,
+                    f"ashby_{token}_{j.get('id')}",
+                    company,
+                    j.get("title", ""),
+                    url,
+                    prefix + desc,
+                    location=loc,
+                    is_remote=bool(j.get("isRemote")),
+                )
+        except Exception as e:
+            print(f"Ashby extra ({token}) skipped: {e}")
 
     return new
 
 
+def discover_lever(con) -> int:
+    """Fetch matching India/remote jobs from verified Lever public boards."""
+    from datetime import datetime, timezone
+
+    new = 0
+    lever_boards = [
+        ("veeva", "Veeva Systems"),
+        ("paytm", "Paytm"),
+        ("meesho", "Meesho"),
+        ("cred", "CRED"),
+        ("coupa", "Coupa"),
+    ]
+    for slug, company in lever_boards:
+        try:
+            r = requests.get(
+                f"https://api.lever.co/v0/postings/{slug}",
+                params={"mode": "json"},
+                timeout=12,
+            )
+            if r.status_code != 200 or not isinstance(r.json(), list):
+                continue
+            for j in r.json():
+                jid = j.get("id")
+                title = (j.get("text") or "").strip()
+                url = (j.get("applyUrl") or j.get("hostedUrl") or "").strip()
+                if not jid or not title or not url:
+                    continue
+                cats = j.get("categories") or {}
+                loc = (cats.get("location") or "").strip()
+                created_ms = j.get("createdAt")
+                posted = ""
+                if isinstance(created_ms, (int, float)) and created_ms > 0:
+                    posted = datetime.fromtimestamp(created_ms / 1000, timezone.utc).strftime("%Y-%m-%d")
+                prefix = f"[Posted: {posted}] " if posted else ""
+                desc = prefix + (j.get("descriptionPlain") or j.get("description") or f"Lever role: {title} ({loc}).")
+                workplace = str(j.get("workplaceType") or "").lower()
+                new += _insert_job(
+                    con,
+                    f"lever_{slug}_{jid}",
+                    company,
+                    title,
+                    url,
+                    desc,
+                    location=loc,
+                    is_remote=(workplace == "remote" or "remote" in loc.lower()),
+                )
+        except Exception as e:
+            print(f"Lever ({slug}) skipped: {e}")
+    return new
+
+
 def discover():
-    print("Discovering India & remote-worldwide jobs across 16+ platforms & Big MNC feeds...")
+    print("Discovering India & remote-worldwide jobs across 18+ platforms & Big MNC feeds...")
     con = get_db()
     counts = {
         "MNC Careers": discover_mnc_careers(con),
         "Greenhouse": discover_greenhouse(con),
         "Ashby": discover_ashby(con),
+        "Lever": discover_lever(con),
         "SmartRecruiters": discover_smartrecruiters(con),
         "Unstop": discover_unstop(con),
         "Internshala": discover_internshala(con),

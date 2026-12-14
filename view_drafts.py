@@ -17,7 +17,7 @@ import requests
 import streamlit as st
 
 from db import DB, get_db
-from job_utils import fix_mojibake, load_profile
+from job_utils import analyze_skill_match, fix_mojibake, is_big_mnc as is_mnc_company, load_profile
 
 GITHUB_REPO = os.getenv("GITHUB_REPO", "ayush5002466/job-agent")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
@@ -220,20 +220,12 @@ try:
             return "Greenhouse"
         if "ashbyhq.com" in url or jid.startswith("ashby_"):
             return "Ashby"
+        if "lever.co" in url or jid.startswith("lever_"):
+            return "Lever"
         return "RemoteOK / Other"
 
-    MNC_BRAND_HINTS = (
-        "amazon", "oracle", "cisco", "salesforce", "adobe", "atlassian",
-        "bosch", "wise", "experian", "western digital", "servicenow",
-        "publicis sapient", "databricks", "okta", "zscaler", "stripe",
-        "mongodb", "twilio", "rubrik", "gitlab", "coinbase", "airbnb",
-        "toast", "microsoft", "google", "nvidia", "sap", "ibm", "intel",
-        "walmart", "paypal", "visa", "mastercard", "qualcomm", "uber",
-    )
-
     def is_big_mnc(row) -> bool:
-        comp = fix_mojibake(row["company"] or "").lower()
-        return any(m in comp for m in MNC_BRAND_HINTS)
+        return is_mnc_company(row["company"] or "")
 
     def extract_posted_tag(row) -> str:
         desc = row["description"] or ""
@@ -267,6 +259,41 @@ try:
     m2.metric("Ready for Review", len(review_jobs) + len(manual_jobs))
     m3.metric("Submitted", len(submitted_jobs))
     m4.metric("In Progress / Other", len(other_jobs))
+
+    active_mnc_count = sum(
+        1 for r in rows
+        if r["status"] in ("APPLY_ON_SITE", "AWAITING_APPROVAL", "DRAFTED", "NEEDS_MANUAL_CAPTCHA", "SUBMITTED")
+        and is_big_mnc(r)
+    )
+    with st.expander(f"📊 Pipeline Funnel & Big MNC Analytics ({active_mnc_count} Active MNC Roles)"):
+        a1, a2, a3 = st.columns(3)
+        with a1:
+            st.markdown("**Actionable Queue Breakdown**")
+            st.write(f"- 🔗 Apply Yourself: `{len(manual_jobs)}`")
+            st.write(f"- 🤖 Auto-Apply Queue: `{len(review_jobs)}`")
+            st.write(f"- 🛑 Needs CAPTCHA: `{len(captcha_jobs)}`")
+            st.write(f"- ✅ Auto/Manual Submitted: `{len(submitted_jobs)}`")
+        with a2:
+            st.markdown("**Top Submitted Companies**")
+            sub_comp_counts: dict[str, int] = {}
+            for r in submitted_jobs:
+                c = fix_mojibake(r["company"] or "Unknown")
+                sub_comp_counts[c] = sub_comp_counts.get(c, 0) + 1
+            for c, n in sorted(sub_comp_counts.items(), key=lambda x: x[1], reverse=True)[:6]:
+                st.write(f"- {c}: `{n}`")
+            if not sub_comp_counts:
+                st.caption("No submissions yet.")
+        with a3:
+            st.markdown("**Active Big MNC Platforms**")
+            mnc_plat_counts: dict[str, int] = {}
+            for r in manual_jobs + review_jobs + captcha_jobs + submitted_jobs:
+                if is_big_mnc(r):
+                    p = detect_platform(r)
+                    mnc_plat_counts[p] = mnc_plat_counts.get(p, 0) + 1
+            for p, n in sorted(mnc_plat_counts.items(), key=lambda x: x[1], reverse=True)[:6]:
+                st.write(f"- {p}: `{n}`")
+            if not mnc_plat_counts:
+                st.caption("Waiting for next MNC discovery sync.")
 
     profile = load_profile()
     with st.expander("📋 Quick-Copy Profile & Resume (for Apply Yourself & CAPTCHA forms)"):
@@ -322,6 +349,11 @@ try:
                 st.markdown(f"**Status:** `{j['status']}` | **Updated:** `{j['updated_at']}`")
                 if j["rationale"]:
                     st.markdown(f"**Rationale:** {j['rationale']}")
+                matched_skills, jd_extras = analyze_skill_match(title, j["description"] or "", profile)
+                if matched_skills:
+                    st.markdown(f"✅ **Matched Skills:** `{'`, `'.join(matched_skills)}`")
+                if jd_extras:
+                    st.markdown(f"📌 **JD Extra Keywords:** `{'`, `'.join(jd_extras)}`")
                 if j["url"]:
                     st.markdown(f"**URL:** [Open Job Posting]({j['url']})")
                 if allow_actions:

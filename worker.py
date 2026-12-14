@@ -366,6 +366,35 @@ def run_application_engine():
             print(f"Subprocess error: {e}")
 
 
+def rescue_stranded_jobs():
+    """Move eligible jobs out of UNSUPPORTED_FORM / UNKNOWN into APPLY_ON_SITE or retry Stripe/Robinhood fixes."""
+    con = get_db()
+    rows = con.execute(
+        "SELECT * FROM applications WHERE status IN ('UNSUPPORTED_FORM', 'UNKNOWN') AND score >= 60"
+    ).fetchall()
+    rescued = 0
+    retried = 0
+    for r in rows:
+        title = r["title"] or ""
+        company = (r["company"] or "").strip()
+        rationale = r["rationale"] or ""
+        if not is_relevant_title(title):
+            continue
+        if (
+            r["status"] == "UNKNOWN"
+            and company.lower() in ("stripe", "robinhood")
+            and "Submit unconfirmed" in rationale
+            and (r["attempt"] or 0) < 2
+        ):
+            update_status(con, r["job_id"], "AWAITING_APPROVAL")
+            retried += 1
+        else:
+            update_status(con, r["job_id"], "APPLY_ON_SITE")
+            rescued += 1
+    if rescued or retried:
+        print(f"🛟 Rescued {rescued} stranded jobs to APPLY_ON_SITE and queued {retried} for retry.")
+
+
 def export_extension_jobs():
     """Export lightweight JSON index for the Chrome/Edge Job Agent floating extension."""
     con = get_db()
@@ -384,7 +413,7 @@ def export_extension_jobs():
     ]
     active.sort(key=lambda r: (r["score"] or 0), reverse=True)
     jobs_out = []
-    for r in active[:250]:
+    for r in active[:500]:
         cover = ""
         try:
             ans = json.loads(r["draft_answers"] or "[]")
@@ -413,6 +442,14 @@ if __name__ == "__main__":
     score.score_pending()
     answer.draft_for_scored()
     auto_approve()
+    rescue_stranded_jobs()
     run_application_engine()
+    rescue_stranded_jobs()
     export_extension_jobs()
+    try:
+        import notify
+
+        notify.notify_fresh_matches()
+    except Exception as e:
+        print(f"Alert email skipped: {e}")
     print("🏁 Done.")
