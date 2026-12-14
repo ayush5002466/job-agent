@@ -22,6 +22,7 @@ from job_utils import analyze_skill_match, fix_mojibake, is_big_mnc as is_mnc_co
 GITHUB_REPO = os.getenv("GITHUB_REPO", "ayush5002466/job-agent")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 REMOTE_DB_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data/applications.db"
+REMOTE_OVERRIDES_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data/manual_overrides.json"
 OVERRIDES_PATH = Path("data/manual_overrides.json")
 
 
@@ -31,6 +32,20 @@ def _load_overrides() -> dict[str, str]:
             data = json.loads(OVERRIDES_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 return data
+    except Exception:
+        pass
+    return {}
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_remote_overrides(url: str) -> dict[str, str]:
+    """Fetch shared manual status overrides (submitted/rejected across devices) from GitHub."""
+    try:
+        resp = requests.get(f"{url}?t={int(datetime.now().timestamp())}", timeout=8)
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if v in ("SUBMITTED", "REJECTED")}
     except Exception:
         pass
     return {}
@@ -46,27 +61,38 @@ def _get_github_token() -> str:
     return tok
 
 
-def _push_overrides_to_github(overrides: dict[str, str]) -> None:
+def _push_overrides_to_github(job_id: str, new_status: str, local_overrides: dict[str, str]) -> bool:
     token = _get_github_token()
     if not token:
-        return
+        return False
     api_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/data/manual_overrides.json"
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     try:
+        sha = None
+        remote_data: dict[str, str] = {}
         r_get = requests.get(f"{api_url}?ref={GITHUB_BRANCH}", headers=headers, timeout=8)
-        sha = r_get.json().get("sha") if r_get.status_code == 200 else None
-        content_b64 = base64.b64encode(json.dumps(overrides, indent=2).encode("utf-8")).decode("ascii")
-        payload = {"message": "chore: sync manual application status", "content": content_b64, "branch": GITHUB_BRANCH}
+        if r_get.status_code == 200:
+            info = r_get.json()
+            sha = info.get("sha")
+            raw_b64 = info.get("content", "")
+            if raw_b64:
+                decoded = json.loads(base64.b64decode(raw_b64).decode("utf-8"))
+                if isinstance(decoded, dict):
+                    remote_data = decoded
+        merged = {**remote_data, **local_overrides, job_id: new_status}
+        content_b64 = base64.b64encode(json.dumps(merged, indent=2).encode("utf-8")).decode("ascii")
+        payload = {"message": f"chore: sync {job_id} -> {new_status} [skip ci]", "content": content_b64, "branch": GITHUB_BRANCH}
         if sha:
             payload["sha"] = sha
-        requests.put(api_url, headers=headers, json=payload, timeout=10)
+        r_put = requests.put(api_url, headers=headers, json=payload, timeout=10)
+        return r_put.status_code in (200, 201)
     except Exception:
-        pass
+        return False
 
 
 def _save_manual_status(job_id: str, new_status: str) -> None:
-    overrides = _load_overrides()
-    overrides[job_id] = new_status
+    remote = fetch_remote_overrides(REMOTE_OVERRIDES_URL)
+    overrides = {**remote, **_load_overrides(), job_id: new_status}
     OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
     OVERRIDES_PATH.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
     con = get_db()
@@ -75,17 +101,27 @@ def _save_manual_status(job_id: str, new_status: str) -> None:
         (new_status, job_id),
     )
     con.commit()
-    _push_overrides_to_github(overrides)
+    pushed = _push_overrides_to_github(job_id, new_status, overrides)
+    fetch_remote_overrides.clear()
+    if not pushed and not _get_github_token():
+        st.session_state["sync_warn"] = (
+            "Saved on this device only — add `GITHUB_TOKEN` in Streamlit Secrets (or Extension Sync Token) to sync between Phone & Laptop."
+        )
 
 
 def _apply_overrides_to_db() -> None:
-    overrides = _load_overrides()
+    remote = fetch_remote_overrides(REMOTE_OVERRIDES_URL)
+    local = _load_overrides()
+    overrides = {**remote, **local}
     if not overrides or not DB.exists():
         return
+    if remote:
+        OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        OVERRIDES_PATH.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
     con = get_db()
     for jid, st_val in overrides.items():
         if st_val in ("SUBMITTED", "REJECTED"):
-            con.execute("UPDATE applications SET status=? WHERE job_id=?", (st_val, jid))
+            con.execute("UPDATE applications SET status=? WHERE job_id=? AND status != ?", (st_val, jid, st_val))
     con.commit()
 
 st.set_page_config(page_title="Job Agent Dashboard", page_icon="🤖", layout="wide")
@@ -139,6 +175,7 @@ with action_col:
     st.write("")
     if st.button("🔄 Sync Latest DB", use_container_width=True):
         sync_remote_db.clear()
+        fetch_remote_overrides.clear()
         fetch_latest_run_status.clear()
         st.rerun()
 
@@ -147,6 +184,8 @@ if not DB.exists():
 
 synced, sync_msg = sync_remote_db(REMOTE_DB_URL)
 _apply_overrides_to_db()
+if st.session_state.get("sync_warn"):
+    st.warning(st.session_state.pop("sync_warn"))
 if synced:
     st.caption(f"✅ {sync_msg}")
 else:

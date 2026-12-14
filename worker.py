@@ -366,6 +366,44 @@ def run_application_engine():
             print(f"Subprocess error: {e}")
 
 
+def sync_manual_overrides():
+    """Merge local and GitHub data/manual_overrides.json into applications.db across Phone & Laptop."""
+    overrides: dict[str, str] = {}
+    local_path = Path("data/manual_overrides.json")
+    try:
+        if local_path.exists():
+            data = json.loads(local_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                overrides.update(data)
+    except Exception:
+        pass
+    try:
+        resp = requests.get(
+            "https://raw.githubusercontent.com/ayush5002466/job-agent/main/data/manual_overrides.json",
+            timeout=8,
+        )
+        if resp.status_code == 200:
+            remote = resp.json()
+            if isinstance(remote, dict):
+                overrides.update(remote)
+    except Exception:
+        pass
+    if not overrides:
+        return
+    con = get_db()
+    applied = 0
+    for jid, st_val in overrides.items():
+        if st_val in ("SUBMITTED", "REJECTED"):
+            cur = con.execute(
+                "UPDATE applications SET status=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=? AND status != ?",
+                (st_val, jid, st_val),
+            )
+            applied += cur.rowcount or 0
+    con.commit()
+    if applied:
+        print(f"🔁 Synced {applied} cross-device manual status updates into DB.")
+
+
 def rescue_stranded_jobs():
     """Move eligible jobs out of UNSUPPORTED_FORM / UNKNOWN into APPLY_ON_SITE or retry Stripe/Robinhood fixes."""
     con = get_db()
@@ -439,11 +477,13 @@ if __name__ == "__main__":
     print("🔄 Starting cycle...")
     discover.discover()
     cleanup_ineligible()
+    sync_manual_overrides()
     score.score_pending()
     answer.draft_for_scored()
     auto_approve()
     rescue_stranded_jobs()
     run_application_engine()
+    sync_manual_overrides()
     rescue_stranded_jobs()
     export_extension_jobs()
     try:

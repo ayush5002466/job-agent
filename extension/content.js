@@ -722,7 +722,7 @@
       <style>
         .ja-wrap { display:flex; flex-direction:column; align-items:flex-end; gap:10px; }
         .ja-card {
-          display:none; width:275px; background:#0f172a; color:#f8fafc;
+          display:none; width:min(275px, calc(100vw - 32px)); background:#0f172a; color:#f8fafc;
           border:1px solid rgba(56,189,248,0.4); border-radius:14px;
           box-shadow:0 16px 40px rgba(0,0,0,0.45); padding:12px; font-size:12px;
         }
@@ -767,6 +767,10 @@
             <button class="ja-copy" id="cp-github">Copy GitHub</button>
             <button class="ja-copy" id="cp-cover" style="grid-column:span 2;">Copy Cover Letter</button>
           </div>
+          <div class="ja-grid" id="ja-sync-row" style="margin-top:6px;${lastMatchedJob ? "" : "display:none;"}">
+            <button class="ja-copy" id="mark-sub-btn" style="background:#065f46;border-color:#10b981;color:#ecfdf5;">✅ Mark Submitted</button>
+            <button class="ja-copy" id="mark-rej-btn" style="background:#451a1a;border-color:#ef4444;color:#fee2e2;">🗑️ Closed</button>
+          </div>
         </div>
         <button class="ja-fab" id="ja-fab" title="Click to Auto-Fill Form">
           <img src="${iconUrl}" alt="Job Agent" />
@@ -794,6 +798,29 @@
     shadow.getElementById("cp-portfolio").addEventListener("click", (e) => copyValue(PROFILE.portfolio, e.target));
     shadow.getElementById("cp-github").addEventListener("click", (e) => copyValue(PROFILE.github, e.target));
     shadow.getElementById("cp-cover").addEventListener("click", (e) => copyValue(coverText, e.target));
+
+    const markJob = (newStatus, btn) => {
+      if (!lastMatchedJob?.job_id) return;
+      btn.disabled = true;
+      chrome.runtime.sendMessage(
+        { type: "SET_JOB_STATUS", jobId: lastMatchedJob.job_id, status: newStatus },
+        (resp) => {
+          btn.disabled = false;
+          if (resp?.ok) {
+            cachedJobsData = resp.data || cachedJobsData;
+            updateDrawerStatus(
+              resp.synced
+                ? `Marked ${newStatus} & synced to GitHub across devices!`
+                : `Marked ${newStatus} locally. Add Sync Token in extension popup to sync Laptop ↔ Phone.`
+            );
+          } else {
+            updateDrawerStatus("Could not update status.");
+          }
+        }
+      );
+    };
+    shadow.getElementById("mark-sub-btn")?.addEventListener("click", (e) => markJob("SUBMITTED", e.target));
+    shadow.getElementById("mark-rej-btn")?.addEventListener("click", (e) => markJob("REJECTED", e.target));
   }
 
   window.addEventListener("message", async (event) => {

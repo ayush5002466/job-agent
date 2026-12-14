@@ -70,4 +70,24 @@ document.getElementById("fill-tab-btn").addEventListener("click", async () => {
   }
 });
 
+chrome.storage.local.get(["githubToken"], (res) => {
+  const inp = document.getElementById("sync-token");
+  const msg = document.getElementById("sync-token-msg");
+  if (res?.githubToken) {
+    inp.value = res.githubToken;
+    msg.textContent = "Sync token saved on this browser.";
+  } else {
+    msg.textContent = "Optional: save your GitHub PAT here on both Laptop & Phone to sync Submitted marks live.";
+  }
+});
+
+document.getElementById("save-token-btn").addEventListener("click", () => {
+  const token = (document.getElementById("sync-token").value || "").trim();
+  const msg = document.getElementById("sync-token-msg");
+  chrome.storage.local.set({ githubToken: token }, () => {
+    msg.textContent = token ? "Saved! Syncing status updates to GitHub." : "Token cleared.";
+    loadData(true);
+  });
+});
+
 loadData(false);

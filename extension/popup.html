@@ -65,6 +65,14 @@
     <button class="tab" data-st="NEEDS_MANUAL_CAPTCHA">CAPTCHA</button>
   </div>
   <div class="list" id="job-list"><div class="empty">Loading jobs...</div></div>
+  <details style="margin-top:8px;font-size:11px;color:#94a3b8;">
+    <summary style="cursor:pointer;color:#cbd5e1;">Cross-Device Sync (Laptop &harr; Phone)</summary>
+    <div style="display:flex;gap:5px;margin-top:6px;">
+      <input id="sync-token" type="password" placeholder="Paste GitHub Token" style="flex:1;background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:5px 7px;font-size:11px;" />
+      <button class="mini-btn" id="save-token-btn">Save</button>
+    </div>
+    <div id="sync-token-msg" style="margin-top:4px;font-size:10px;color:#94a3b8;"></div>
+  </details>
   <script src="popup.js"></script>
 </body>
 </html>
