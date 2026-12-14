@@ -306,6 +306,12 @@ MANUAL_PORTAL_HOSTS = (
     "glassdoor.",
     "linkedin.com",
     "indeed.com",
+    "amazon.jobs",
+    "myworkdayjobs.com",
+    "careers.oracle.com",
+    "oraclecloud.com",
+    "icims.com",
+    "atlassian.com",
 )
 
 

@@ -174,7 +174,9 @@ def discover_greenhouse(con) -> int:
                 continue
             for j in r.json().get("jobs", []):
                 loc_name = (j.get("location") or {}).get("name", "")
-                raw_desc = html.unescape(j.get("content", "") or "")
+                posted = (j.get("updated_at") or j.get("first_published") or "")[:10]
+                posted_prefix = f"[Posted: {posted}] " if posted else ""
+                raw_desc = posted_prefix + html.unescape(j.get("content", "") or "")
                 new += _insert_job(
                     con,
                     f"gh_{token}_{j.get('id')}",
@@ -532,7 +534,7 @@ def discover_jobicy(con) -> int:
 def discover_smartrecruiters(con) -> int:
     """Fetch India/remote engineering jobs from SmartRecruiters public API."""
     new = 0
-    companies = ["BoschGroup", "PublicisSapient", "ServiceNow"]
+    companies = ["BoschGroup", "Wise", "Experian", "WesternDigital", "PublicisSapient", "ServiceNow"]
     for company in companies:
         try:
             r = requests.get(
@@ -809,10 +811,272 @@ def discover_freshersworld(con) -> int:
     return new
 
 
+def discover_mnc_careers(con) -> int:
+    """Fetch freshly posted India & remote engineering/intern openings directly from Big MNC career portals."""
+    import time
+
+    new = 0
+    browser_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json",
+    }
+
+    # 1. Amazon Jobs India (sorted by most recently posted)
+    amazon_queries = [
+        {"base_query": "", "country": "IND", "category[]": "software-development", "sort": "recent", "result_limit": 30},
+        {"base_query": "intern", "country": "IND", "sort": "recent", "result_limit": 20},
+    ]
+    for params in amazon_queries:
+        try:
+            r = requests.get(
+                "https://www.amazon.jobs/en/search.json",
+                params=params,
+                headers=browser_headers,
+                timeout=15,
+            )
+            if r.status_code != 200:
+                continue
+            for j in r.json().get("jobs", []):
+                jid = j.get("id_icims") or j.get("id")
+                title = (j.get("title") or "").strip()
+                job_path = (j.get("job_path") or "").strip()
+                if not jid or not title or not job_path:
+                    continue
+                url = f"https://www.amazon.jobs{job_path}" if job_path.startswith("/") else job_path
+                loc = (j.get("normalized_location") or j.get("location") or "India").strip()
+                posted = (j.get("posted_date") or "").strip()
+                prefix = f"[Posted: {posted}] " if posted else ""
+                raw_desc = html.unescape(
+                    f"{j.get('description_short') or j.get('description') or ''} "
+                    f"{j.get('basic_qualifications') or ''}"
+                ).strip()
+                new += _insert_job(
+                    con,
+                    f"amz_{jid}",
+                    "Amazon",
+                    title,
+                    url.split("?")[0],
+                    prefix + (raw_desc or f"Amazon India role: {title} ({loc})."),
+                    location=loc,
+                )
+        except Exception as e:
+            print(f"Amazon MNC discovery skipped: {e}")
+
+    # 2. Oracle Cloud HCM Careers India
+    for kw in ("software", "intern"):
+        try:
+            r = requests.get(
+                "https://eeho.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitions",
+                params={
+                    "onlyData": "true",
+                    "expand": "requisitionList.secondaryLocations",
+                    "finder": f"findReqs;siteNumber=CX_45001,limit=25,keyword={kw},locationId=300000000106947",
+                },
+                headers=browser_headers,
+                timeout=15,
+            )
+            if r.status_code != 200:
+                continue
+            reqs = ((r.json().get("items") or [{}])[0]).get("requisitionList") or []
+            for q in reqs:
+                qid = str(q.get("Id") or "").strip()
+                title = (q.get("Title") or "").strip()
+                if not qid or not title:
+                    continue
+                loc = (q.get("PrimaryLocation") or "India").strip()
+                posted = (q.get("PostedDate") or "")[:10]
+                prefix = f"[Posted: {posted}] " if posted else ""
+                desc = (q.get("ShortDescriptionStr") or f"Oracle India role: {title} ({loc}).").strip()
+                new += _insert_job(
+                    con,
+                    f"oracle_{qid}",
+                    "Oracle",
+                    title,
+                    f"https://careers.oracle.com/en/sites/jobsearch/job/{qid}",
+                    prefix + desc,
+                    location=loc,
+                )
+        except Exception as e:
+            print(f"Oracle MNC discovery ({kw}) skipped: {e}")
+
+    # 3. Workday CXS Direct MNC Portals (Cisco, Salesforce, Adobe)
+    wd_headers = {**browser_headers, "Content-Type": "application/json"}
+    workday_mncs = [
+        (
+            "cisco",
+            "Cisco",
+            "https://cisco.wd5.myworkdayjobs.com/wday/cxs/cisco/Cisco_Careers/jobs",
+            "https://cisco.wd5.myworkdayjobs.com/en-US/Cisco_Careers",
+        ),
+        (
+            "salesforce",
+            "Salesforce",
+            "https://salesforce.wd12.myworkdayjobs.com/wday/cxs/salesforce/External_Career_Site/jobs",
+            "https://salesforce.wd12.myworkdayjobs.com/en-US/External_Career_Site",
+        ),
+        (
+            "adobe",
+            "Adobe",
+            "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs",
+            "https://adobe.wd5.myworkdayjobs.com/en-US/external_experienced",
+        ),
+    ]
+    india_city_re = re.compile(
+        r"\b(india|bangalore|bengaluru|hyderabad|pune|chennai|noida|gurgaon|gurugram|mumbai)\b",
+        re.IGNORECASE,
+    )
+    for slug, company, api_url, site_base in workday_mncs:
+        wd_detail_base = api_url.rsplit("/jobs", 1)[0]
+        for search_q in ("India Software", "India Intern"):
+            try:
+                time.sleep(0.35)
+                r = requests.post(
+                    api_url,
+                    json={"limit": 20, "offset": 0, "searchText": search_q},
+                    headers=wd_headers,
+                    timeout=15,
+                )
+                if r.status_code != 200:
+                    continue
+                for p in r.json().get("jobPostings", []):
+                    title = (p.get("title") or "").strip()
+                    ext_path = (p.get("externalPath") or "").strip()
+                    if not title or not ext_path.startswith("/"):
+                        continue
+                    loc_text = (p.get("locationsText") or "").strip()
+                    combined_loc = f"{loc_text} {ext_path}"
+                    if not india_city_re.search(combined_loc):
+                        continue
+                    loc = loc_text if india_city_re.search(loc_text) else "India"
+                    posted_raw = (p.get("postedOn") or "").strip()
+                    posted_clean = re.sub(r"^Posted\s+", "", posted_raw, flags=re.I)
+                    prefix = f"[Posted: {posted_clean}] " if posted_clean else ""
+                    detail_text = ""
+                    if is_relevant_title(title):
+                        try:
+                            rd = requests.get(f"{wd_detail_base}{ext_path}", headers=browser_headers, timeout=10)
+                            if rd.status_code == 200:
+                                info = rd.json().get("jobPostingInfo") or {}
+                                detail_text = " " + html.unescape(info.get("jobDescription") or "")[:2000]
+                        except Exception:
+                            pass
+                    slug_id = re.sub(r"[^a-zA-Z0-9]+", "_", ext_path).strip("_")[-48:]
+                    new += _insert_job(
+                        con,
+                        f"wd_{slug}_{slug_id}",
+                        company,
+                        title,
+                        f"{site_base}{ext_path}",
+                        f"{prefix}{company} India career opening: {title} ({loc}).{detail_text}",
+                        location=loc,
+                        is_remote=("remote" in combined_loc.lower()),
+                    )
+            except Exception as e:
+                print(f"Workday MNC ({company}) skipped: {e}")
+
+    # 4. Atlassian Careers India
+    try:
+        r = requests.get("https://www.atlassian.com/endpoint/careers/listings", headers=browser_headers, timeout=15)
+        if r.status_code == 200:
+            for item in r.json():
+                locs = item.get("locations") or []
+                india_locs = [str(x).strip() for x in locs if "india" in str(x).lower()]
+                if not india_locs:
+                    continue
+                title = (item.get("title") or "").strip()
+                jid = item.get("id")
+                portal_url = ((item.get("portalJobPost") or {}).get("portalUrl") or item.get("applyUrl") or "").strip()
+                if not jid or not title or not portal_url:
+                    continue
+                loc_str = ", ".join(india_locs)
+                raw_desc = html.unescape(f"{item.get('overview') or ''} {item.get('qualifications') or ''}").strip()
+                new += _insert_job(
+                    con,
+                    f"atl_{jid}",
+                    "Atlassian",
+                    title,
+                    portal_url,
+                    raw_desc or f"Atlassian India role: {title} ({loc_str}).",
+                    location=loc_str,
+                    is_remote=("remote" in loc_str.lower()),
+                )
+    except Exception as e:
+        print(f"Atlassian MNC discovery skipped: {e}")
+
+    # 5. SmartRecruiters India-filtered MNCs (captures fresh local openings hidden behind global feeds)
+    sr_mncs = [
+        ("BoschGroup", "Bosch"),
+        ("Wise", "Wise"),
+        ("Experian", "Experian"),
+        ("WesternDigital", "Western Digital"),
+        ("PublicisSapient", "Publicis Sapient"),
+        ("ServiceNow", "ServiceNow"),
+    ]
+    for company_slug, company_name in sr_mncs:
+        try:
+            r = requests.get(
+                f"https://api.smartrecruiters.com/v1/companies/{company_slug}/postings",
+                params={"limit": 30, "country": "in"},
+                headers=browser_headers,
+                timeout=12,
+            )
+            if r.status_code != 200:
+                continue
+            for p in r.json().get("content", []):
+                pid = p.get("id")
+                title = (p.get("name") or "").strip()
+                if not pid or not title:
+                    continue
+                loc_obj = p.get("location") or {}
+                city = (loc_obj.get("city") or "").strip()
+                loc = f"{city}, India" if city else "India"
+                posted = (p.get("releasedDate") or "")[:10]
+                prefix = f"[Posted: {posted}] " if posted else ""
+                new += _insert_job(
+                    con,
+                    f"sr_{pid}",
+                    company_name,
+                    title,
+                    f"https://jobs.smartrecruiters.com/{company_slug}/{pid}",
+                    f"{prefix}{company_name} India role: {title} ({loc}).",
+                    location=loc,
+                    is_remote=bool(loc_obj.get("remote")),
+                )
+        except Exception as e:
+            print(f"SmartRecruiters IN ({company_slug}) skipped: {e}")
+
+    # 6. Additional Greenhouse MNC board (Toast)
+    try:
+        r = requests.get("https://boards-api.greenhouse.io/v1/boards/toast/jobs?content=true", timeout=12)
+        if r.status_code == 200:
+            for j in r.json().get("jobs", []):
+                loc_name = (j.get("location") or {}).get("name", "")
+                posted = (j.get("updated_at") or j.get("first_published") or "")[:10]
+                prefix = f"[Posted: {posted}] " if posted else ""
+                raw_desc = prefix + html.unescape(j.get("content", "") or "")
+                new += _insert_job(
+                    con,
+                    f"gh_toast_{j.get('id')}",
+                    "Toast",
+                    j.get("title", ""),
+                    j.get("absolute_url", ""),
+                    raw_desc,
+                    location=loc_name,
+                )
+    except Exception as e:
+        print(f"Greenhouse MNC (toast) skipped: {e}")
+
+    return new
+
+
 def discover():
-    print("Discovering India & remote-worldwide jobs across 15 platforms...")
+    print("Discovering India & remote-worldwide jobs across 16+ platforms & Big MNC feeds...")
     con = get_db()
     counts = {
+        "MNC Careers": discover_mnc_careers(con),
         "Greenhouse": discover_greenhouse(con),
         "Ashby": discover_ashby(con),
         "SmartRecruiters": discover_smartrecruiters(con),

@@ -14,7 +14,7 @@ PROFILE_PATH = Path("profile.yaml")
 TECH_ROLE_RE = re.compile(
     r"\b("
     r"software|backend|back-end|java|python|spring|full[- ]?stack|"
-    r"platform|infrastructure|api|cloud|devops|distributed|systems|swe"
+    r"platform|infrastructure|api|cloud|devops|distributed|systems|swe|sde|amts"
     r")\b",
     re.IGNORECASE,
 )
@@ -22,7 +22,7 @@ TECH_ROLE_RE = re.compile(
 ROLE_NOUN_RE = re.compile(
     r"\b("
     r"engineer|engineering|developer|programmer|intern|internship|"
-    r"trainee|apprentice|fellow|new grad|graduate|swe|co-op"
+    r"trainee|apprentice|fellow|new grad|graduate|swe|sde|amts|co-op"
     r")\b",
     re.IGNORECASE,
 )
@@ -47,8 +47,8 @@ EXCLUDED_TITLE_RE = re.compile(
 
 EARLY_CAREER_RE = re.compile(
     r"\b("
-    r"intern|internship|new\s+grad|graduate|fresher|junior|jr\.?|"
-    r"entry[- ]?level|trainee|apprentice|co-op|student"
+    r"intern|internship|new\s+grad|graduate|university|fresher|junior|jr\.?|"
+    r"entry[- ]?level|trainee|apprentice|co-op|student|sde\s*i|amts"
     r")\b",
     re.IGNORECASE,
 )

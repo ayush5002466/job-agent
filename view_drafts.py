@@ -7,9 +7,11 @@ except ImportError:
     pass
 
 import base64
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import re
 
 import requests
 import streamlit as st
@@ -184,6 +186,14 @@ try:
     def detect_platform(row) -> str:
         url = (row["url"] or "").lower()
         jid = (row["job_id"] or "").lower()
+        if "amazon.jobs" in url or jid.startswith("amz_"):
+            return "Amazon"
+        if "myworkdayjobs.com" in url or jid.startswith("wd_"):
+            return "Workday MNC"
+        if "oracle.com" in url or "oraclecloud.com" in url or jid.startswith("oracle_"):
+            return "Oracle"
+        if "atlassian.com" in url or "icims.com" in url or jid.startswith("atl_"):
+            return "Atlassian"
         if "internshala.com" in url or jid.startswith("internshala_"):
             return "Internshala"
         if "unstop.com" in url or jid.startswith("unstop_"):
@@ -211,6 +221,37 @@ try:
         if "ashbyhq.com" in url or jid.startswith("ashby_"):
             return "Ashby"
         return "RemoteOK / Other"
+
+    MNC_BRAND_HINTS = (
+        "amazon", "oracle", "cisco", "salesforce", "adobe", "atlassian",
+        "bosch", "wise", "experian", "western digital", "servicenow",
+        "publicis sapient", "databricks", "okta", "zscaler", "stripe",
+        "mongodb", "twilio", "rubrik", "gitlab", "coinbase", "airbnb",
+        "toast", "microsoft", "google", "nvidia", "sap", "ibm", "intel",
+        "walmart", "paypal", "visa", "mastercard", "qualcomm", "uber",
+    )
+
+    def is_big_mnc(row) -> bool:
+        comp = fix_mojibake(row["company"] or "").lower()
+        return any(m in comp for m in MNC_BRAND_HINTS)
+
+    def extract_posted_tag(row) -> str:
+        desc = row["description"] or ""
+        m = re.search(r"\[Posted:\s*([^\]]+)\]", desc)
+        return m.group(1).strip() if m else ""
+
+    def is_fresh_posting(row) -> bool:
+        tag = extract_posted_tag(row).lower()
+        if tag:
+            if any(k in tag for k in ("today", "just posted", "yesterday", "1 day", "2 days", "3 days", "hours")):
+                return True
+            today = datetime.now().date()
+            for d in (today, today - timedelta(days=1), today - timedelta(days=2)):
+                if d.strftime("%Y-%m-%d") in tag or d.strftime("%B %-d, %Y").lower() in tag or d.strftime("%B %d, %Y").lower() in tag:
+                    return True
+        created = str(row["created_at"] or "")[:10]
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        return created == today_str
 
     review_jobs = [r for r in rows if r["status"] in ("DRAFTED", "AWAITING_APPROVAL")]
     manual_jobs = [r for r in rows if r["status"] == "APPLY_ON_SITE"]
@@ -267,7 +308,16 @@ try:
             score_label = j["score"] if j["score"] is not None else "N/A"
             title = fix_mojibake(j["title"] or "")
             company = fix_mojibake(j["company"] or "")
-            header = f"🏢 [{detect_platform(j)}] {title} @ {company} — {j['status']} (Score: {score_label})"
+            posted_tag = extract_posted_tag(j)
+            badges = []
+            if is_big_mnc(j):
+                badges.append("MNC")
+            if posted_tag:
+                badges.append(f"Posted: {posted_tag}")
+            elif is_fresh_posting(j):
+                badges.append("Just Posted")
+            badge_str = f" [{' | '.join(badges)}]" if badges else ""
+            header = f"🏢 [{detect_platform(j)}]{badge_str} {title} @ {company} — {j['status']} (Score: {score_label})"
             with st.expander(header):
                 st.markdown(f"**Status:** `{j['status']}` | **Updated:** `{j['updated_at']}`")
                 if j["rationale"]:
@@ -298,7 +348,7 @@ try:
                             st.code(ans_text, language=None)
 
     with tab_manual:
-        f_col1, f_col2 = st.columns([2, 1])
+        f_col1, f_col2, f_col3, f_col4 = st.columns([2, 1, 1, 1])
         platforms = sorted({detect_platform(j) for j in manual_jobs})
         with f_col1:
             selected_platform = st.selectbox(
@@ -307,16 +357,31 @@ try:
                 key="manual_platform_filter",
             )
         with f_col2:
+            sort_manual = st.selectbox(
+                "Sort by",
+                ["Newest / Fresh First", "Highest Score"],
+                key="manual_sort_mode",
+            )
+        with f_col3:
             st.write("")
-            only_intern_manual = st.checkbox("Internships / New Grad only (Score ≥ 80)", value=False, key="manual_intern_only")
+            only_mnc_manual = st.checkbox("Big MNCs only", value=False, key="manual_mnc_only")
+        with f_col4:
+            st.write("")
+            only_intern_manual = st.checkbox("Score ≥ 80", value=False, key="manual_intern_only")
+
+        def _manual_sort_key(r):
+            if sort_manual == "Newest / Fresh First":
+                return (1 if is_fresh_posting(r) else 0, 1 if is_big_mnc(r) else 0, r["id"], r["score"] or 0)
+            return (r["score"] or 0, 1 if is_fresh_posting(r) else 0, r["id"])
 
         filtered_manual = sorted(
             [
                 j for j in manual_jobs
                 if (selected_platform == "All Platforms" or detect_platform(j) == selected_platform)
                 and (not only_intern_manual or (j["score"] or 0) >= 80)
+                and (not only_mnc_manual or is_big_mnc(j))
             ],
-            key=lambda r: (r["score"] or 0, r["id"]),
+            key=_manual_sort_key,
             reverse=True,
         )
         render_job_list(
