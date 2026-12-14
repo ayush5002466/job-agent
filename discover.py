@@ -112,6 +112,10 @@ ASHBY_BOARDS = [
     ("secureframe", "Secureframe"),
     ("oyster", "Oyster"),
     ("plane", "Plane"),
+    ("sarvam", "Sarvam AI"),
+    ("smallest", "Smallest AI"),
+    ("composio", "Composio"),
+    ("mastra", "Mastra"),
 ]
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}

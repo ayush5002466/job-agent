@@ -530,7 +530,12 @@ async def fill_required_checkboxes(page):
                 continue
 
             if b_count == 1:
-                await boxes.first.check(force=True, timeout=2000)
+                box_id = await boxes.first.get_attribute("id")
+                lbl_loc = grp.locator(f"label[for='{box_id}']").first if box_id else None
+                if lbl_loc and await lbl_loc.count() > 0:
+                    await lbl_loc.click(timeout=2000)
+                else:
+                    await boxes.first.check(force=True, timeout=2000)
                 print("  ✅ Checked required single checkbox")
                 continue
 
@@ -538,27 +543,42 @@ async def fill_required_checkboxes(page):
             picked = 0
             limit = 3 if "top 3" in g_text else 1
             for k in range(b_count):
-                lbl = await boxes.nth(k).evaluate(
+                box_el = boxes.nth(k)
+                meta = await box_el.evaluate(
                     """(el) => {
                         const forLbl = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
                         const wrap = el.closest('label') || el.closest('[class*="checkbox__wrapper"]') || el.parentElement;
-                        return ((forLbl ? forLbl.innerText : '') || (wrap ? wrap.innerText : '') || '').trim().toLowerCase();
+                        return {
+                            id: el.id || '',
+                            label: ((forLbl ? forLbl.innerText : '') || (wrap ? wrap.innerText : '') || '').trim().toLowerCase()
+                        };
                     }"""
                 )
-                if "country" in g_text and any(c in lbl for c in ("india", "remote")):
-                    await boxes.nth(k).check(force=True, timeout=2000)
+                lbl = meta["label"]
+                want = (
+                    ("country" in g_text and any(c in lbl for c in ("india", "remote")))
+                    or (("cohort" in g_text or "term" in g_text or "available" in g_text or "start" in g_text) and any(c in lbl for c in ("q2 2027", "april", "2028", "summer", "may", "june")))
+                    or (("kinds of projects" in g_text or "most excited" in g_text or "profile type" in g_text) and any(c in lbl for c in ("server", "cloud", "performance", "backend", "api", "infrastructure", "platform", "full")))
+                )
+                if want:
+                    box_id = meta["id"]
+                    lbl_loc = page.locator(f"label[for='{box_id}']").first if box_id else None
+                    if lbl_loc and await lbl_loc.count() > 0:
+                        await lbl_loc.scroll_into_view_if_needed()
+                        await lbl_loc.click(timeout=2000)
+                    else:
+                        await box_el.check(force=True, timeout=2000)
                     picked += 1
-                    print(f"  ✅ Checked '{lbl[:30]}' in country checkbox group")
-                elif ("cohort" in g_text or "term" in g_text or "available" in g_text or "start" in g_text) and any(c in lbl for c in ("2028", "summer", "may", "june")):
-                    await boxes.nth(k).check(force=True, timeout=2000)
-                    picked += 1
-                elif ("kinds of projects" in g_text or "most excited" in g_text or "profile type" in g_text) and any(c in lbl for c in ("server", "cloud", "performance", "backend", "api", "infrastructure", "platform", "full")):
-                    await boxes.nth(k).check(force=True, timeout=2000)
-                    picked += 1
+                    print(f"  ✅ Checked '{lbl[:30]}' in checkbox group")
                 if picked >= limit:
                     break
             if picked == 0 and any(k in g_text for k in ("cohort", "term", "country", "profile type", "available", "start", "when are you")):
-                await boxes.first.check(force=True, timeout=2000)
+                box_id = await boxes.first.get_attribute("id")
+                lbl_loc = page.locator(f"label[for='{box_id}']").first if box_id else None
+                if lbl_loc and await lbl_loc.count() > 0:
+                    await lbl_loc.click(timeout=2000)
+                else:
+                    await boxes.first.check(force=True, timeout=2000)
                 print("  ✅ Checked fallback checkbox in required group")
         except Exception:
             pass
@@ -758,10 +778,19 @@ async def submit_one(job):
             await fill_required_checkboxes(page)
             await fill_all_textareas(page, job_dict, profile, answers)
 
+            for cookie_txt in ("Reject all", "Accept all", "Accept cookies"):
+                try:
+                    cbtn = page.get_by_role("button", name=cookie_txt, exact=False).first
+                    if await cbtn.count() > 0 and await cbtn.is_visible():
+                        await cbtn.click(timeout=1500)
+                        break
+                except Exception:
+                    pass
+
             print("  -> Clicking Submit Button...")
             try:
                 await submit_btn.scroll_into_view_if_needed()
-                await submit_btn.click(timeout=5000)
+                await submit_btn.click(timeout=12000)
                 print("  🚀 Clicked Submit!")
 
                 await page.wait_for_timeout(5000)

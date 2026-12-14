@@ -213,18 +213,53 @@ def cleanup_ineligible():
         con.commit()
         print(f"🧹 Cleaned {removed} closed/unpaid/fake/foreign/duplicate jobs.")
 
-    # Re-queue India Stripe jobs (UNKNOWN/FAILED_OTP/FAILED_SUBMIT) and job-boards.greenhouse.io UNSUPPORTED_FORM jobs once with updated Remix selector fixes.
+    # Move job-boards.greenhouse.io bots/timeouts (Canonical, Zscaler, Reddit, Twilio) out of UNSUPPORTED_FORM
+    # into NEEDS_MANUAL_CAPTCHA so the user can 1-click fill them via the browser extension.
+    gh_moved = con.execute(
+        """UPDATE applications
+           SET status='NEEDS_MANUAL_CAPTCHA',
+               rationale='Greenhouse Remix blocks headless CI; open URL in your browser and click the Job Agent icon.',
+               updated_at=CURRENT_TIMESTAMP
+           WHERE url LIKE '%job-boards.greenhouse.io%'
+             AND status='UNSUPPORTED_FORM'
+             AND COALESCE(score, 0) >= 60"""
+    )
+    if gh_moved.rowcount:
+        con.commit()
+        print(f"🛑 Moved {gh_moved.rowcount} headless-blocked Greenhouse jobs to NEEDS_MANUAL_CAPTCHA.")
+
+    # One-time re-score of score=30 non-CAPTCHA target Ashby jobs with expanded stack keywords.
+    ashby_rescore = con.execute(
+        """UPDATE applications
+           SET status='DISCOVERED', score=NULL, updated_at=CURRENT_TIMESTAMP
+           WHERE status='REJECTED'
+             AND score=30
+             AND (
+                 url LIKE '%jobs.ashbyhq.com/plane/%'
+                 OR url LIKE '%jobs.ashbyhq.com/Railway/%'
+                 OR url LIKE '%jobs.ashbyhq.com/notion/%'
+                 OR url LIKE '%jobs.ashbyhq.com/cohere/%'
+                 OR url LIKE '%jobs.ashbyhq.com/ramp/%'
+                 OR url LIKE '%jobs.ashbyhq.com/ElevenLabs/%'
+                 OR url LIKE '%jobs.ashbyhq.com/incident/%'
+                 OR url LIKE '%jobs.ashbyhq.com/Perplexity/%'
+             )"""
+    )
+    if ashby_rescore.rowcount:
+        con.commit()
+        print(f"🔄 Queued {ashby_rescore.rowcount} Ashby roles for expanded stack re-scoring.")
+
+    # Re-queue remaining eligible India Stripe jobs once for label-click checkbox & cookie-banner fix.
     cur = con.execute(
         """UPDATE applications
            SET status='AWAITING_APPROVAL', updated_at=CURRENT_TIMESTAMP
-           WHERE (
-               (company='Stripe' AND status IN ('UNKNOWN', 'FAILED_OTP', 'FAILED_SUBMIT') AND COALESCE(attempt, 0) <= 4)
-               OR (url LIKE '%job-boards.greenhouse.io%' AND status='UNSUPPORTED_FORM' AND COALESCE(attempt, 0) <= 1 AND COALESCE(score, 0) >= 60)
-           )"""
+           WHERE company='Stripe'
+             AND status IN ('UNKNOWN', 'FAILED_OTP', 'FAILED_SUBMIT')
+             AND COALESCE(attempt, 0) <= 5"""
     )
     if cur.rowcount:
         con.commit()
-        print(f"🔁 Re-queued {cur.rowcount} Greenhouse/Stripe jobs for updated Remix form solver.")
+        print(f"🔁 Re-queued {cur.rowcount} Stripe roles for updated label/cookie form solver.")
 
     # Move manual-portal jobs out of UNSUPPORTED_FORM / AWAITING_APPROVAL into APPLY_ON_SITE for easy manual applying.
     portal_rows = con.execute(
@@ -244,13 +279,7 @@ def cleanup_ineligible():
 
     # Move remaining AWAITING_APPROVAL rows at CAPTCHA-blocked companies into NEEDS_MANUAL_CAPTCHA
     # so Auto-Apply Queue only counts actually auto-applicable jobs.
-    captcha_companies = {
-        r[0].strip().lower()
-        for r in con.execute(
-            "SELECT company FROM applications WHERE status='NEEDS_MANUAL_CAPTCHA' GROUP BY company HAVING COUNT(*) >= 2"
-        ).fetchall()
-        if r[0]
-    }
+    captcha_companies = _get_captcha_companies(con)
     if captcha_companies:
         awaiting = con.execute("SELECT job_id, company FROM applications WHERE status='AWAITING_APPROVAL'").fetchall()
         moved_captcha = 0
@@ -285,12 +314,28 @@ def _is_manual_portal(url: str) -> bool:
     return any(host in lower for host in MANUAL_PORTAL_HOSTS)
 
 
+def _get_captcha_companies(con) -> set[str]:
+    return {
+        r[0].strip().lower()
+        for r in con.execute(
+            "SELECT company FROM applications WHERE status='NEEDS_MANUAL_CAPTCHA' GROUP BY company HAVING COUNT(*) >= 2"
+        ).fetchall()
+        if r[0]
+    }
+
+
 def auto_approve():
     con = get_db()
+    captcha_companies = _get_captcha_companies(con)
     jobs = con.execute("SELECT * FROM applications WHERE status='DRAFTED'").fetchall()
     for job in jobs:
         if (job["score"] or 0) >= 60 and is_relevant_title(job["title"] or ""):
-            target_status = "APPLY_ON_SITE" if _is_manual_portal(job["url"] or "") else "AWAITING_APPROVAL"
+            if _is_manual_portal(job["url"] or ""):
+                target_status = "APPLY_ON_SITE"
+            elif (job["company"] or "").strip().lower() in captcha_companies:
+                target_status = "NEEDS_MANUAL_CAPTCHA"
+            else:
+                target_status = "AWAITING_APPROVAL"
             update_status(con, job["job_id"], target_status)
             print(f"✅ Approved ({target_status}) {job['title']} @ {job['company']}")
         else:

@@ -32,12 +32,26 @@ STACK_KEYWORDS = (
     "git",
     "llm",
     "playwright",
+    "node",
+    "typescript",
+    "fastapi",
+    "django",
+    "flask",
+    "aws",
+    "gcp",
+    "linux",
+    "redis",
+    "graphql",
+    "golang",
+    "devops",
+    "cloud",
 )
 
 
 def _score_job_rules(title: str, description: str) -> tuple[str, int, str]:
     """Score a job deterministically in 0ms without burning LLM quota."""
     desc_lower = description.lower()
+    combined_lower = f"{title} {description}".lower()
 
     if DISQUALIFIER_RE.search(desc_lower):
         return "REJECTED", 20, "Requires US/UK/EU work authorization, clearance, or PhD."
@@ -48,13 +62,13 @@ def _score_job_rules(title: str, description: str) -> tuple[str, int, str]:
     if EXPERIENCE_REQ_RE.search(desc_lower):
         return "REJECTED", 25, "Requires 3+ years of full-time experience."
 
-    hits = [kw for kw in STACK_KEYWORDS if kw in desc_lower]
+    hits = [kw for kw in STACK_KEYWORDS if kw in combined_lower]
     if len(hits) >= 2:
         matched = ", ".join(hits[:5])
         score_val = min(80, 55 + len(hits) * 3)
         return "SCORED", score_val, f"Backend/software match on skills: {matched}."
 
-    return "REJECTED", 30, "Low overlap with candidate's Java/Python/Spring Boot backend stack."
+    return "REJECTED", 29, "Low overlap with candidate's Java/Python/Spring Boot backend stack."
 
 
 def score_pending():
