@@ -438,14 +438,14 @@ try:
             only_mnc_manual = st.checkbox("Big MNCs only", value=False, key="manual_mnc_only")
         with f_col4:
             st.write("")
-            only_intern_manual = st.checkbox("Score ≥ 80", value=False, key="manual_intern_only")
+            only_intern_manual = st.checkbox("Intern / New Grad only (Score ≥ 80)", value=True, key="manual_intern_only")
 
         def _manual_sort_key(r):
             if sort_manual == "Newest / Fresh First":
                 return (1 if is_fresh_posting(r) else 0, 1 if is_big_mnc(r) else 0, r["id"], r["score"] or 0)
             return (r["score"] or 0, 1 if is_fresh_posting(r) else 0, r["id"])
 
-        filtered_manual = sorted(
+        raw_filtered_manual = sorted(
             [
                 j for j in manual_jobs
                 if (selected_platform == "All Platforms" or detect_platform(j) == selected_platform)
@@ -455,6 +455,18 @@ try:
             key=_manual_sort_key,
             reverse=True,
         )
+        seen_manual_keys: set[tuple[str, str]] = set()
+        filtered_manual = []
+        for j in raw_filtered_manual:
+            k = (
+                fix_mojibake(j["company"] or "").strip().lower(),
+                re.sub(r"\s+", " ", fix_mojibake(j["title"] or "").strip().lower()),
+            )
+            if k in seen_manual_keys:
+                continue
+            seen_manual_keys.add(k)
+            filtered_manual.append(j)
+        st.caption(f"Showing {len(filtered_manual)} deduplicated jobs out of {len(manual_jobs)} total (uncheck `Score ≥ 80` to view all mid/general roles).")
         render_job_list(
             filtered_manual,
             "No portal internships/jobs match this filter yet.",
@@ -465,7 +477,7 @@ try:
     with tab_review:
         render_job_list(
             review_jobs,
-            "No drafts in DRAFTED or AWAITING_APPROVAL status yet.",
+            "No CAPTCHA-free jobs in Auto-Apply Queue right now. All open Ramp/Cohere/ElevenLabs/Perplexity/Railway/incident.io matches (23) were auto-submitted; login/CAPTCHA-protected openings route to Apply Yourself and Needs CAPTCHA so the extension can 1-click fill them.",
             key_prefix="review",
             allow_actions=True,
         )

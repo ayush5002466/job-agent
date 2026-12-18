@@ -130,8 +130,6 @@ def cleanup_ineligible():
         reason = ""
         if jid.startswith("wwr_") or "weworkremotely.com" in url.lower():
             reason = "Removed WeWorkRemotely listing."
-        elif "jobs.lever.co" in url.lower():
-            reason = "Skipped Lever board (gated by hCaptcha)."
         elif is_suspicious_or_unpaid(title, company, desc):
             reason = "Excluded unpaid, fee-charging, or known spam listing."
         elif not is_relevant_title(title):
@@ -261,6 +259,24 @@ def cleanup_ineligible():
         con.commit()
         print(f"🔁 Re-queued {cur.rowcount} Stripe roles for updated label/cookie form solver.")
 
+    # Restore verified India/remote Lever boards so they score and route into Apply Yourself for 1-click autofill.
+    lev_cur = con.execute(
+        """UPDATE applications
+           SET status='DISCOVERED', score=NULL, updated_at=CURRENT_TIMESTAMP
+           WHERE status='REJECTED'
+             AND rationale='Skipped Lever board (gated by hCaptcha).'
+             AND (
+                 url LIKE '%jobs.lever.co/veeva/%'
+                 OR url LIKE '%jobs.lever.co/paytm/%'
+                 OR url LIKE '%jobs.lever.co/meesho/%'
+                 OR url LIKE '%jobs.lever.co/cred/%'
+                 OR url LIKE '%jobs.lever.co/coupa/%'
+             )"""
+    )
+    if lev_cur.rowcount:
+        con.commit()
+        print(f"🔗 Restored {lev_cur.rowcount} India/remote Lever jobs to score & route into Apply Yourself.")
+
     # Move manual-portal jobs out of UNSUPPORTED_FORM / AWAITING_APPROVAL into APPLY_ON_SITE for easy manual applying.
     portal_rows = con.execute(
         "SELECT job_id, url FROM applications WHERE status IN ('AWAITING_APPROVAL', 'UNSUPPORTED_FORM')"
@@ -312,6 +328,7 @@ MANUAL_PORTAL_HOSTS = (
     "oraclecloud.com",
     "icims.com",
     "atlassian.com",
+    "jobs.lever.co",
 )
 
 

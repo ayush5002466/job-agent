@@ -98,8 +98,10 @@ ROLE_NOUN_RE = re.compile(
 EXCLUDED_TITLE_RE = re.compile(
     r"\b("
     r"senior|sr\.?|staff|principal|lead|manager|mgr|director|vp|head|"
-    r"architect|chief|founding|distinguished|level\s*[3-9]|l[3-9]|"
-    r"(?:engineer|developer|sde|swe)\s*[2-9]|ii|iii|iv|"
+    r"vice\s+president|assistant\s+vice\s+president|technical\s+leader|"
+    r"architect|chief|founding|distinguished|level\s*[2-9]|l[2-9]|"
+    r"(?:engineer|developer|sde|swe)\s*[2-9]|ii|iii|iv|mts|pmts|smts|"
+    r"escalation\s+engineer|field\s+engineer|"
     r"wholesaler|sales|marketing|recruiter|recruiting|people\s+ops|hr|"
     r"human\s+resources|tax|accounting|finance|financial|legal|counsel|"
     r"m&a|praktikum|events|interpreter|translator|nurse|clinical|medical|"
@@ -145,7 +147,8 @@ FOREIGN_ONSITE_RE = re.compile(
     r"poland|prague|czech|taipei|taiwan|seoul|korea|hong\s+kong|"
     r"bucharest|romania|israel|\bamer\b|latam|africa|mexico|brazil|"
     r"north\s+america|middle\s+east|"
-    r"california|texas|florida|virginia|illinois|massachusetts|new\s+jersey|colorado|georgia|ohio"
+    r"california|texas|florida|virginia|illinois|massachusetts|new\s+jersey|colorado|georgia|ohio|"
+    r"malaysia|kuala\s+lumpur|spain|madrid|barcelona|italy|milan|belgium|brussels|norway|oslo"
     r")\b",
     re.IGNORECASE,
 )
