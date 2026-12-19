@@ -1,4 +1,10 @@
 venv/
+__pycache__/
+*.py[cod]
+*:Zone.Identifier
 screenshots/
 data/*.db
+*.zip
 *.pdf
+!Ayush_Saraswat_resume.pdf
+!extension/Ayush_Saraswat_resume.pdf

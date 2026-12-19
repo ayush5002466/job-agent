@@ -124,7 +124,28 @@ def _apply_overrides_to_db() -> None:
             con.execute("UPDATE applications SET status=? WHERE job_id=? AND status != ?", (st_val, jid, st_val))
     con.commit()
 
-st.set_page_config(page_title="Job Agent Dashboard", page_icon="🤖", layout="wide")
+st.set_page_config(page_title="Career Automation Hub", page_icon="⚡", layout="wide")
+
+st.markdown(
+    """
+    <style>
+    .block-container { padding-top: 1.6rem; padding-bottom: 2.5rem; max-width: 1220px; }
+    div[data-testid="stMetric"] {
+        background: rgba(30, 41, 59, 0.45);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 10px;
+        padding: 12px 16px;
+    }
+    div[data-testid="stExpander"] {
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        border-radius: 10px;
+        margin-bottom: 6px;
+    }
+    button[data-baseweb="tab"] { font-weight: 600; font-size: 14px; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -169,11 +190,11 @@ def fetch_latest_run_status(repo: str) -> dict | None:
 
 header_col, action_col = st.columns([4, 1])
 with header_col:
-    st.title("🤖 AI Job Agent Dashboard")
-    st.write("Review drafted job applications and track pipeline progress.")
+    st.title("⚡ Career Automation Hub")
+    st.caption("Autonomous job discovery, tailored drafting, 24×7 HR outreach, and cross-device sync.")
 with action_col:
     st.write("")
-    if st.button("🔄 Sync Latest DB", use_container_width=True):
+    if st.button("🔄 Sync Latest", use_container_width=True):
         sync_remote_db.clear()
         fetch_remote_overrides.clear()
         fetch_latest_run_status.clear()
@@ -186,32 +207,22 @@ synced, sync_msg = sync_remote_db(REMOTE_DB_URL)
 _apply_overrides_to_db()
 if st.session_state.get("sync_warn"):
     st.warning(st.session_state.pop("sync_warn"))
-if synced:
-    st.caption(f"✅ {sync_msg}")
-else:
-    st.warning(sync_msg)
 
 latest_run = fetch_latest_run_status(GITHUB_REPO)
+status_parts = [f"{'🟢' if synced else '🟠'} {sync_msg}"]
 if latest_run:
     run_status = latest_run.get("status")
     run_number = latest_run.get("run_number", "")
     conclusion = latest_run.get("conclusion")
     run_url = latest_run.get("html_url", "")
-    updated_at = latest_run.get("updated_at", "")
-    event = latest_run.get("event", "")
-    run_label = f"Run #{run_number}" if run_number else "Agent run"
+    updated_at = (latest_run.get("updated_at") or "").replace("T", " ").replace("Z", " UTC")
+    run_label = f"Run #{run_number}" if run_number else "Workflow"
     if run_status in ("in_progress", "queued", "requested", "waiting"):
-        st.info(
-            f"🟡 **{run_label} is currently {run_status.replace('_', ' ')}** (triggered via `{event}`) — [View Live Logs]({run_url})"
-        )
-    elif conclusion == "success":
-        st.caption(
-            f"🟢 Latest **{run_label}** succeeded (`{updated_at}`, via `{event}`) — [View Run]({run_url})"
-        )
+        st.info(f"🟡 **{run_label}** is {run_status.replace('_', ' ')} — [Live Logs]({run_url})")
     else:
-        st.warning(
-            f"🟠 Latest **{run_label}** finished with `{conclusion or run_status}` (`{updated_at}`) — [View Run]({run_url})"
-        )
+        icon = "✅" if conclusion == "success" else "⚠️"
+        status_parts.append(f"{icon} [{run_label}]({run_url}) `{conclusion or run_status}` ({updated_at})")
+st.caption("  |  ".join(status_parts))
 
 try:
     con = get_db()
@@ -304,59 +315,61 @@ try:
         if r["status"] in ("APPLY_ON_SITE", "AWAITING_APPROVAL", "DRAFTED", "NEEDS_MANUAL_CAPTCHA", "SUBMITTED")
         and is_big_mnc(r)
     )
-    with st.expander(f"📊 Pipeline Funnel & Big MNC Analytics ({active_mnc_count} Active MNC Roles)"):
-        a1, a2, a3 = st.columns(3)
-        with a1:
-            st.markdown("**Actionable Queue Breakdown**")
-            st.write(f"- 🔗 Apply Yourself: `{len(manual_jobs)}`")
-            st.write(f"- 🤖 Auto-Apply Queue: `{len(review_jobs)}`")
-            st.write(f"- 🛑 Needs CAPTCHA: `{len(captcha_jobs)}`")
-            st.write(f"- ✅ Auto/Manual Submitted: `{len(submitted_jobs)}`")
-        with a2:
-            st.markdown("**Top Submitted Companies**")
-            sub_comp_counts: dict[str, int] = {}
-            for r in submitted_jobs:
-                c = fix_mojibake(r["company"] or "Unknown")
-                sub_comp_counts[c] = sub_comp_counts.get(c, 0) + 1
-            for c, n in sorted(sub_comp_counts.items(), key=lambda x: x[1], reverse=True)[:6]:
-                st.write(f"- {c}: `{n}`")
-            if not sub_comp_counts:
-                st.caption("No submissions yet.")
-        with a3:
-            st.markdown("**Active Big MNC Platforms**")
-            mnc_plat_counts: dict[str, int] = {}
-            for r in manual_jobs + review_jobs + captcha_jobs + submitted_jobs:
-                if is_big_mnc(r):
-                    p = detect_platform(r)
-                    mnc_plat_counts[p] = mnc_plat_counts.get(p, 0) + 1
-            for p, n in sorted(mnc_plat_counts.items(), key=lambda x: x[1], reverse=True)[:6]:
-                st.write(f"- {p}: `{n}`")
-            if not mnc_plat_counts:
-                st.caption("Waiting for next MNC discovery sync.")
-
     profile = load_profile()
-    with st.expander("📋 Quick-Copy Profile & Resume (for Apply Yourself & CAPTCHA forms)"):
-        resume_path = Path("Ayush_Saraswat_resume.pdf")
-        if resume_path.exists():
-            st.download_button(
-                "📄 Download Ayush_Saraswat_resume.pdf",
-                data=resume_path.read_bytes(),
-                file_name="Ayush_Saraswat_resume.pdf",
-                mime="application/pdf",
-            )
-        c1, c2 = st.columns(2)
-        links = profile.get("links") or {}
-        with c1:
-            st.caption("Full Name / Email / Phone")
-            st.code(profile.get("name", "Ayush Saraswat"), language=None)
-            st.code(profile.get("email", "ayushsaraswat861@gmail.com"), language=None)
-            st.code(profile.get("phone", "+919555171241"), language=None)
-            st.code(profile.get("location", "Kanpur, India"), language=None)
-        with c2:
-            st.caption("Education / GitHub / Portfolio")
-            st.code("PSIT, AKTU (B.Tech CSE AI, 2024–2028)", language=None)
-            st.code(links.get("github", "https://github.com/ayush5002466"), language=None)
-            st.code(links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"), language=None)
+    panel_left, panel_right = st.columns(2)
+    with panel_left:
+        with st.expander(f"📊 Pipeline & Big MNC Analytics ({active_mnc_count} Active MNC Roles)"):
+            a1, a2, a3 = st.columns(3)
+            with a1:
+                st.markdown("**Actionable Queues**")
+                st.write(f"- Ready to Apply: `{len(manual_jobs)}`")
+                st.write(f"- Auto-Queue: `{len(review_jobs)}`")
+                st.write(f"- CAPTCHA Needed: `{len(captcha_jobs)}`")
+                st.write(f"- Submitted: `{len(submitted_jobs)}`")
+            with a2:
+                st.markdown("**Top Submitted**")
+                sub_comp_counts: dict[str, int] = {}
+                for r in submitted_jobs:
+                    c = fix_mojibake(r["company"] or "Unknown")
+                    sub_comp_counts[c] = sub_comp_counts.get(c, 0) + 1
+                for c, n in sorted(sub_comp_counts.items(), key=lambda x: x[1], reverse=True)[:6]:
+                    st.write(f"- {c}: `{n}`")
+                if not sub_comp_counts:
+                    st.caption("No submissions yet.")
+            with a3:
+                st.markdown("**MNC Platforms**")
+                mnc_plat_counts: dict[str, int] = {}
+                for r in manual_jobs + review_jobs + captcha_jobs + submitted_jobs:
+                    if is_big_mnc(r):
+                        p = detect_platform(r)
+                        mnc_plat_counts[p] = mnc_plat_counts.get(p, 0) + 1
+                for p, n in sorted(mnc_plat_counts.items(), key=lambda x: x[1], reverse=True)[:6]:
+                    st.write(f"- {p}: `{n}`")
+                if not mnc_plat_counts:
+                    st.caption("Waiting for next sync.")
+
+    with panel_right:
+        with st.expander("📋 Profile & Resume Quick-Copy"):
+            resume_path = Path("Ayush_Saraswat_resume.pdf")
+            if resume_path.exists():
+                st.download_button(
+                    "📄 Download Ayush_Saraswat_resume.pdf",
+                    data=resume_path.read_bytes(),
+                    file_name="Ayush_Saraswat_resume.pdf",
+                    mime="application/pdf",
+                )
+            c1, c2 = st.columns(2)
+            links = profile.get("links") or {}
+            with c1:
+                st.caption("Contact")
+                st.code(profile.get("name", "Ayush Saraswat"), language=None)
+                st.code(profile.get("email", "ayushsaraswat861@gmail.com"), language=None)
+                st.code(profile.get("phone", "+919555171241"), language=None)
+            with c2:
+                st.caption("Education & Links")
+                st.code("PSIT, AKTU (B.Tech CSE AI, 2024–2028)", language=None)
+                st.code(links.get("github", "https://github.com/ayush5002466"), language=None)
+                st.code(links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"), language=None)
 
     try:
         cold_rows = con.execute("SELECT * FROM cold_emails ORDER BY CASE status WHEN 'SENT' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, COALESCE(sent_at, created_at) DESC, id DESC").fetchall()
@@ -374,26 +387,39 @@ try:
         f"📋 All Jobs ({len(rows)})",
     ])
 
-    def render_job_list(job_list, empty_message: str, key_prefix: str = "all", allow_actions: bool = False) -> None:
+    STATUS_LABELS = {
+        "APPLY_ON_SITE": "Ready to Apply",
+        "AWAITING_APPROVAL": "Auto-Queue",
+        "DRAFTED": "Drafted",
+        "SUBMITTED": "Submitted",
+        "NEEDS_MANUAL_CAPTCHA": "CAPTCHA Needed",
+        "REJECTED": "Filtered / Closed",
+    }
+
+    def render_job_list(job_list, empty_message: str, key_prefix: str = "all", allow_actions: bool = False, max_items: int = 80) -> None:
         if not job_list:
             st.info(empty_message)
             return
-        for j in job_list:
-            score_label = j["score"] if j["score"] is not None else "N/A"
+        visible = job_list[:max_items]
+        if len(job_list) > max_items:
+            st.caption(f"Showing top {max_items} of {len(job_list)} entries — use filters above to narrow results.")
+        for j in visible:
+            score_label = f"{j['score']}/100" if j["score"] is not None else "N/A"
             title = fix_mojibake(j["title"] or "")
             company = fix_mojibake(j["company"] or "")
             posted_tag = extract_posted_tag(j)
-            badges = []
+            meta_parts = [detect_platform(j)]
             if is_big_mnc(j):
-                badges.append("MNC")
+                meta_parts.append("MNC")
             if posted_tag:
-                badges.append(f"Posted: {posted_tag}")
+                meta_parts.append(f"Posted: {posted_tag}")
             elif is_fresh_posting(j):
-                badges.append("Just Posted")
-            badge_str = f" [{' | '.join(badges)}]" if badges else ""
-            header = f"🏢 [{detect_platform(j)}]{badge_str} {title} @ {company} — {j['status']} (Score: {score_label})"
+                meta_parts.append("Just Posted")
+            meta_parts.append(score_label)
+            header = f"{company} — {title}  |  {' · '.join(meta_parts)}"
+            human_status = STATUS_LABELS.get(j["status"] or "", j["status"] or "")
             with st.expander(header):
-                st.markdown(f"**Status:** `{j['status']}` | **Updated:** `{j['updated_at']}`")
+                st.markdown(f"**Status:** `{human_status}` | **Updated:** `{j['updated_at']}`")
                 if j["rationale"]:
                     st.markdown(f"**Rationale:** {j['rationale']}")
                 matched_skills, jd_extras = analyze_skill_match(title, j["description"] or "", profile)
