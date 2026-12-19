@@ -25,12 +25,13 @@ from job_utils import (
 
 EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(?:com|org|net|io|co|in|ai|dev|tech|uk|de))\b", re.I)
 HR_LOCAL_RE = re.compile(
-    r"(hr|career|careers|job|jobs|talent|ta-ops|recruit|recruitment|recruiting|hiring|"
-    r"intern|internships|campus|university|earlycareer|early|people|resume|resumes|fresher|join|applications)",
+    r"(hr|career|careers|job|jobs|talent|recruit|recruitment|recruiting|hiring|"
+    r"intern|internships|campus|university|earlycareer|early|people|resume|resumes|fresher|join)",
     re.I,
 )
 BLOCKED_LOCAL_HINTS = (
     "noreply", "no-reply", "donotreply", "do-not-reply", "support", "customercare",
+    "helpdesk", "ta-ops", "applicationsreview",
     "privacy", "legal", "security", "dpo", "abuse", "dmca", "press", "media",
     "investor", "ir", "billing", "invoice", "sales", "marketing", "newsletter",
     "accomm", "accessib", "disab", "eeo",
