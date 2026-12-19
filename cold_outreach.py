@@ -25,14 +25,15 @@ from job_utils import (
 
 EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(?:com|org|net|io|co|in|ai|dev|tech|uk|de))\b", re.I)
 HR_LOCAL_RE = re.compile(
-    r"(hr|career|careers|job|jobs|talent|recruit|recruitment|recruiting|hiring|"
-    r"intern|internships|campus|university|earlycareer|early|people|resume|resumes|fresher|join)",
+    r"(hr|career|careers|job|jobs|talent|ta-ops|recruit|recruitment|recruiting|hiring|"
+    r"intern|internships|campus|university|earlycareer|early|people|resume|resumes|fresher|join|applications)",
     re.I,
 )
 BLOCKED_LOCAL_HINTS = (
     "noreply", "no-reply", "donotreply", "do-not-reply", "support", "customercare",
     "privacy", "legal", "security", "dpo", "abuse", "dmca", "press", "media",
     "investor", "ir", "billing", "invoice", "sales", "marketing", "newsletter",
+    "accomm", "accessib", "disab", "eeo",
     "postmaster", "webmaster", "hostmaster", "admin", "bounce", "mailer-daemon",
     "example", "sentry", "wixpress",
 )
@@ -187,7 +188,6 @@ def _discover_from_db_descriptions(con) -> int:
         """SELECT company, title, description, url, score, status
            FROM applications
            WHERE description LIKE '%@%'
-             AND (score >= 55 OR status IN ('APPLY_ON_SITE', 'SUBMITTED', 'NEEDS_MANUAL_CAPTCHA'))
            ORDER BY COALESCE(score, 0) DESC, id DESC"""
     ).fetchall()
     for r in rows:
@@ -213,44 +213,128 @@ def _discover_from_db_descriptions(con) -> int:
 
 
 def _discover_from_hn_hiring(con) -> int:
-    """Fetch direct hiring/recruiter emails from Ask HN: Who is hiring for India/remote tech roles."""
+    """Fetch direct hiring/recruiter emails from the last 3 Ask HN: Who is hiring threads."""
     added = 0
     try:
         r = requests.get(
             "https://hn.algolia.com/api/v1/search_by_date",
-            params={"query": '"Ask HN: Who is hiring"', "tags": "ask_hn", "hitsPerPage": 2},
+            params={"query": '"Ask HN: Who is hiring"', "tags": "ask_hn", "hitsPerPage": 3},
             timeout=10,
         )
         if r.status_code != 200 or not r.json().get("hits"):
             return 0
-        sid = r.json()["hits"][0]["objectID"]
-        story = requests.get(f"https://hn.algolia.com/api/v1/items/{sid}", timeout=12).json()
-        for c in (story.get("children") or [])[:150]:
-            raw_html = html.unescape(c.get("text") or "")
-            plain = re.sub(r"<[^>]+>", " ", raw_html)
-            if not TECH_ROLE_RE.search(plain):
+        for hit in r.json().get("hits", [])[:3]:
+            sid = hit.get("objectID")
+            if not sid:
                 continue
-            header = plain.strip().splitlines()[0][:120] if plain.strip() else ""
-            if FOREIGN_ONSITE_RE.search(header) and not is_eligible_location(header, plain[:250], "remote" in header.lower()):
-                continue
-            if not is_eligible_location(header, plain[:250], "remote" in plain[:300].lower()):
-                continue
-            if re.search(r"\b(?:senior\s+only|staff\s+only|principal\s+only)\b", header, re.I):
-                continue
-            ems = [e for e in EMAIL_RE.findall(plain) if _is_valid_hr_email(e, require_hr_keyword=False)]
-            if not ems:
-                continue
-            company = re.sub(r"\s*\(?\s*https?://[^\s)]+\s*\)?", "", header.split("|")[0]).strip()[:60] or ems[0].split("@")[1].split(".")[0].title()
-            added += _queue_contact(
-                con,
-                ems[0],
-                company,
-                "Backend / Software Engineering (Remote/India)",
-                "HN Who's Hiring",
-                f"https://news.ycombinator.com/item?id={c.get('id', sid)}",
-            )
+            story = requests.get(f"https://hn.algolia.com/api/v1/items/{sid}", timeout=12).json()
+            for c in story.get("children") or []:
+                raw_html = html.unescape(c.get("text") or "")
+                plain = re.sub(r"<[^>]+>", " ", raw_html)
+                if not TECH_ROLE_RE.search(plain):
+                    continue
+                header = plain.strip().splitlines()[0][:120] if plain.strip() else ""
+                if "applications closed" in header.lower():
+                    continue
+                if FOREIGN_ONSITE_RE.search(header) and not is_eligible_location(header, plain[:250], "remote" in header.lower()):
+                    continue
+                if not is_eligible_location(header, plain[:250], "remote" in plain[:300].lower()):
+                    continue
+                if re.search(r"\b(?:senior\s+only|staff\s+only|principal\s+only)\b", header, re.I):
+                    continue
+                ems = [e for e in EMAIL_RE.findall(plain) if _is_valid_hr_email(e, require_hr_keyword=False)]
+                if not ems:
+                    continue
+                company = re.sub(r"\s*\(?\s*https?://[^\s)]+\s*\)?", "", header.split("|")[0]).strip()[:60] or ems[0].split("@")[1].split(".")[0].title()
+                added += _queue_contact(
+                    con,
+                    ems[0],
+                    company,
+                    "Backend / Software Engineering (Remote/India)",
+                    "HN Who's Hiring",
+                    f"https://news.ycombinator.com/item?id={c.get('id', sid)}",
+                )
     except Exception as e:
         print(f"Cold outreach HN scan skipped: {e}")
+    return added
+
+
+GREENHOUSE_MNC_EMAIL_BOARDS = [
+    ("rubrik", "Rubrik"),
+    ("purestorage", "Pure Storage"),
+    ("reddit", "Reddit"),
+    ("druva", "Druva"),
+    ("databricks", "Databricks"),
+    ("okta", "Okta"),
+    ("zscaler", "Zscaler"),
+    ("twilio", "Twilio"),
+    ("mongodb", "MongoDB"),
+    ("elastic", "Elastic"),
+    ("stripe", "Stripe"),
+    ("postman", "Postman"),
+    ("browserstack", "BrowserStack"),
+    ("razorpay", "Razorpay"),
+    ("groww", "Groww"),
+    ("coinbase", "Coinbase"),
+    ("airbnb", "Airbnb"),
+    ("samsara", "Samsara"),
+    ("toast", "Toast"),
+    ("figma", "Figma"),
+    ("scaleai", "Scale AI"),
+    ("canonical", "Canonical"),
+    ("gitlab", "GitLab"),
+    ("dropbox", "Dropbox"),
+    ("nutanix", "Nutanix"),
+    ("block", "Block"),
+    ("waymo", "Waymo"),
+    ("anthropic", "Anthropic"),
+    ("cloudflare", "Cloudflare"),
+]
+
+
+def _discover_from_greenhouse_mncs(con, max_boards_per_run: int = 8) -> int:
+    """Scan full Greenhouse MNC job HTML descriptions (?content=true) for direct HR/TA emails."""
+    _ensure_tables(con)
+    scanned = {r[0] for r in con.execute("SELECT domain FROM cold_scanned_domains").fetchall()}
+    batch = [(slug, comp) for slug, comp in GREENHOUSE_MNC_EMAIL_BOARDS if f"gh_board:{slug}" not in scanned][:max_boards_per_run]
+    if not batch:
+        return 0
+
+    def _fetch_gh_emails(item):
+        slug, comp = item
+        found = []
+        try:
+            r = requests.get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true", timeout=10)
+            if r.status_code != 200:
+                return slug, comp, []
+            seen = set()
+            for j in r.json().get("jobs", [])[:60]:
+                txt = html.unescape(j.get("content") or "")
+                for em in EMAIL_RE.findall(txt):
+                    el = em.lower()
+                    if el in seen or not _is_valid_hr_email(el, require_hr_keyword=True):
+                        continue
+                    seen.add(el)
+                    found.append((el, j.get("absolute_url") or ""))
+        except Exception:
+            pass
+        return slug, comp, found
+
+    added = 0
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(_fetch_gh_emails, batch))
+    for slug, comp, hits in results:
+        con.execute("INSERT OR IGNORE INTO cold_scanned_domains (domain) VALUES (?)", (f"gh_board:{slug}",))
+        for em, src_url in hits:
+            added += _queue_contact(
+                con,
+                em,
+                comp,
+                "Software / Backend Engineering Intern & New Grad",
+                "MNC Job Board JD",
+                src_url,
+            )
+    con.commit()
     return added
 
 
@@ -317,11 +401,12 @@ def discover_hr_contacts(con=None) -> int:
     con = con or get_db()
     n_db = _discover_from_db_descriptions(con)
     n_hn = _discover_from_hn_hiring(con)
+    n_gh = _discover_from_greenhouse_mncs(con, max_boards_per_run=8)
     n_mnc = _discover_from_mnc_pages(con, max_domains_per_run=12)
     con.commit()
-    total = n_db + n_hn + n_mnc
+    total = n_db + n_hn + n_gh + n_mnc
     if total:
-        print(f"📧 Discovered {total} new HR/recruiting contacts (DB: {n_db}, HN: {n_hn}, MNC Pages: {n_mnc}).")
+        print(f"📧 Discovered {total} new HR/recruiting contacts (DB: {n_db}, HN: {n_hn}, GH MNC: {n_gh}, MNC Pages: {n_mnc}).")
     return total
 
 
