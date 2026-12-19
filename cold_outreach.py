@@ -118,6 +118,8 @@ def _is_valid_hr_email(email: str, require_hr_keyword: bool = True) -> bool:
         return False
     if any(domain.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".css", ".js")):
         return False
+    if domain in ("email.com", "domain.com", "fetlife.com") or local in ("your", "you", "name", "user", "test", "firstname", "lastname"):
+        return False
     if domain in FREE_MAIL_DOMAINS and not HR_LOCAL_RE.search(local):
         return False
     if require_hr_keyword and not HR_LOCAL_RE.search(local):
@@ -217,28 +219,49 @@ def _discover_from_db_descriptions(con) -> int:
 
 
 def _discover_from_hn_hiring(con) -> int:
-    """Fetch direct hiring/recruiter emails from the last 3 Ask HN: Who is hiring threads."""
+    """Fetch direct hiring/recruiter emails from the last 12 Ask HN: Who is hiring threads."""
+    _ensure_tables(con)
+    scanned = {r[0] for r in con.execute("SELECT domain FROM cold_scanned_domains").fetchall()}
     added = 0
     try:
         r = requests.get(
             "https://hn.algolia.com/api/v1/search_by_date",
-            params={"query": '"Ask HN: Who is hiring"', "tags": "ask_hn", "hitsPerPage": 3},
-            timeout=10,
+            params={"query": '"Ask HN: Who is hiring"', "tags": "ask_hn", "hitsPerPage": 12},
+            timeout=12,
         )
         if r.status_code != 200 or not r.json().get("hits"):
             return 0
-        for hit in r.json().get("hits", [])[:3]:
+        hits = r.json().get("hits", [])[:12]
+        target_sids = []
+        for idx, hit in enumerate(hits):
             sid = hit.get("objectID")
-            if not sid:
+            if not sid or "who is hiring" not in (hit.get("title") or "").lower():
                 continue
-            story = requests.get(f"https://hn.algolia.com/api/v1/items/{sid}", timeout=12).json()
+            # Always scan newest thread; skip historical ones already scanned
+            if idx > 0 and f"hn_story:{sid}" in scanned:
+                continue
+            target_sids.append((idx, sid))
+
+        def _fetch_story(item):
+            idx, sid = item
+            try:
+                return idx, sid, requests.get(f"https://hn.algolia.com/api/v1/items/{sid}", timeout=12).json()
+            except Exception:
+                return idx, sid, {}
+
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            stories = list(ex.map(_fetch_story, target_sids))
+
+        for idx, sid, story in stories:
+            if idx > 0 and story:
+                con.execute("INSERT OR IGNORE INTO cold_scanned_domains (domain) VALUES (?)", (f"hn_story:{sid}",))
             for c in story.get("children") or []:
                 raw_html = html.unescape(c.get("text") or "")
                 plain = re.sub(r"<[^>]+>", " ", raw_html)
                 if not TECH_ROLE_RE.search(plain):
                     continue
                 header = plain.strip().splitlines()[0][:120] if plain.strip() else ""
-                if "applications closed" in header.lower():
+                if "applications closed" in header.lower() or re.match(r"^(?:location:|seeking\s)", header, re.I):
                     continue
                 if FOREIGN_ONSITE_RE.search(header) and not is_eligible_location(header, plain[:250], "remote" in header.lower()):
                     continue
@@ -246,7 +269,7 @@ def _discover_from_hn_hiring(con) -> int:
                     continue
                 if re.search(r"\b(?:senior\s+only|staff\s+only|principal\s+only)\b", header, re.I):
                     continue
-                ems = [e for e in EMAIL_RE.findall(plain) if _is_valid_hr_email(e, require_hr_keyword=False)]
+                ems = [e for e in EMAIL_RE.findall(unquote(plain)) if _is_valid_hr_email(e, require_hr_keyword=False)]
                 if not ems:
                     continue
                 company = re.sub(r"\s*\(?\s*https?://[^\s)]+\s*\)?", "", header.split("|")[0]).strip()[:60] or ems[0].split("@")[1].split(".")[0].title()
@@ -254,7 +277,7 @@ def _discover_from_hn_hiring(con) -> int:
                     con,
                     ems[0],
                     company,
-                    "Backend / Software Engineering (Remote/India)",
+                    "Backend / Software / AI Engineering",
                     "HN Who's Hiring",
                     f"https://news.ycombinator.com/item?id={c.get('id', sid)}",
                 )
@@ -342,8 +365,93 @@ def _discover_from_greenhouse_mncs(con, max_boards_per_run: int = 8) -> int:
     return added
 
 
-def _discover_from_mnc_pages(con, max_domains_per_run: int = 12) -> int:
-    """Incrementally scan MNC & discovered tech company career pages (12 per 10-min run, 24x7)."""
+ATS_EMAIL_BOARDS = [
+    ("ashby", "coder", "Coder"),
+    ("ashby", "deepgram", "Deepgram"),
+    ("ashby", "livekit", "LiveKit"),
+    ("ashby", "ramp", "Ramp"),
+    ("ashby", "cohere", "Cohere"),
+    ("ashby", "elevenlabs", "ElevenLabs"),
+    ("ashby", "perplexity", "Perplexity"),
+    ("ashby", "railway", "Railway"),
+    ("ashby", "incident", "incident.io"),
+    ("ashby", "notion", "Notion"),
+    ("ashby", "openai", "OpenAI"),
+    ("ashby", "supabase", "Supabase"),
+    ("ashby", "render", "Render"),
+    ("ashby", "vanta", "Vanta"),
+    ("ashby", "resend", "Resend"),
+    ("ashby", "replit", "Replit"),
+    ("ashby", "linear", "Linear"),
+    ("ashby", "posthog", "PostHog"),
+    ("ashby", "modal", "Modal"),
+    ("ashby", "sentry", "Sentry"),
+    ("lever", "veeva", "Veeva Systems"),
+    ("lever", "paytm", "Paytm"),
+    ("lever", "meesho", "Meesho"),
+    ("lever", "cred", "CRED"),
+    ("lever", "coupa", "Coupa"),
+]
+
+
+def _discover_from_ats_boards(con, max_boards_per_run: int = 10) -> int:
+    """Scan Ashby & Lever public job descriptions for direct recruiting emails."""
+    _ensure_tables(con)
+    scanned = {r[0] for r in con.execute("SELECT domain FROM cold_scanned_domains").fetchall()}
+    batch = [
+        (kind, slug, comp)
+        for kind, slug, comp in ATS_EMAIL_BOARDS
+        if f"ats:{kind}:{slug}" not in scanned
+    ][:max_boards_per_run]
+    if not batch:
+        return 0
+
+    def _fetch_ats(item):
+        kind, slug, comp = item
+        found = []
+        try:
+            if kind == "ashby":
+                r = requests.get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}", timeout=8)
+                jobs = r.json().get("jobs", [])[:50] if r.status_code == 200 else []
+                get_text = lambda j: unquote(j.get("descriptionPlain") or j.get("descriptionHtml") or "")
+                get_url = lambda j: j.get("applyUrl") or j.get("jobUrl") or ""
+            else:
+                r = requests.get(f"https://api.lever.co/v0/postings/{slug}", params={"mode": "json"}, timeout=8)
+                jobs = r.json()[:50] if r.status_code == 200 and isinstance(r.json(), list) else []
+                get_text = lambda j: unquote(j.get("descriptionPlain") or j.get("description") or "")
+                get_url = lambda j: j.get("applyUrl") or j.get("hostedUrl") or ""
+            seen = set()
+            for j in jobs:
+                for em in EMAIL_RE.findall(html.unescape(get_text(j))):
+                    el = em.lower()
+                    if el in seen or not _is_valid_hr_email(el, require_hr_keyword=True):
+                        continue
+                    seen.add(el)
+                    found.append((el, get_url(j)))
+        except Exception:
+            pass
+        return kind, slug, comp, found
+
+    added = 0
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(_fetch_ats, batch))
+    for kind, slug, comp, hits in results:
+        con.execute("INSERT OR IGNORE INTO cold_scanned_domains (domain) VALUES (?)", (f"ats:{kind}:{slug}",))
+        for em, src_url in hits:
+            added += _queue_contact(
+                con,
+                em,
+                comp,
+                "Software / Backend / AI Engineering",
+                "ATS Job Board JD",
+                src_url,
+            )
+    con.commit()
+    return added
+
+
+def _discover_from_mnc_pages(con, max_domains_per_run: int = 25) -> int:
+    """Incrementally scan MNC & discovered tech company career pages (25 per 10-min run, 24x7)."""
     _ensure_tables(con)
     scanned = {r[0] for r in con.execute("SELECT domain FROM cold_scanned_domains").fetchall()}
 
@@ -359,8 +467,8 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 12) -> int:
     if len(batch) < max_domains_per_run:
         rows = con.execute(
             """SELECT DISTINCT company FROM applications
-               WHERE score >= 60 AND company IS NOT NULL AND company != ''
-               ORDER BY id DESC LIMIT 120"""
+               WHERE company IS NOT NULL AND company != ''
+               ORDER BY COALESCE(score, 0) DESC, id DESC LIMIT 600"""
         ).fetchall()
         for r in rows:
             if len(batch) >= max_domains_per_run:
@@ -373,7 +481,18 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 12) -> int:
             if dom in seen_domains:
                 continue
             seen_domains.add(dom)
-            batch.append((comp, dom, [f"https://{dom}/careers", f"https://{dom}/jobs", f"https://{dom}/contact"]))
+            batch.append(
+                (
+                    comp,
+                    dom,
+                    [
+                        f"https://{dom}/careers",
+                        f"https://{dom}/jobs",
+                        f"https://{dom}/contact",
+                        f"https://{slug}.in/careers",
+                    ],
+                )
+            )
 
     if not batch:
         # Cycle completed across all known domains — clear old scan cache (> 14 days) so MNCs refresh periodically
@@ -382,7 +501,7 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 12) -> int:
         return 0
 
     added = 0
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=8) as ex:
         results = list(ex.map(lambda item: _scan_urls_for_hr_emails(*item), batch))
 
     for (_, dom, _), hits in zip(batch, results):
@@ -417,12 +536,13 @@ def discover_hr_contacts(con=None) -> int:
             )
     n_db = _discover_from_db_descriptions(con)
     n_hn = _discover_from_hn_hiring(con)
-    n_gh = _discover_from_greenhouse_mncs(con, max_boards_per_run=8)
-    n_mnc = _discover_from_mnc_pages(con, max_domains_per_run=12)
+    n_gh = _discover_from_greenhouse_mncs(con, max_boards_per_run=10)
+    n_ats = _discover_from_ats_boards(con, max_boards_per_run=10)
+    n_mnc = _discover_from_mnc_pages(con, max_domains_per_run=25)
     con.commit()
-    total = n_db + n_hn + n_gh + n_mnc
+    total = n_db + n_hn + n_gh + n_ats + n_mnc
     if total:
-        print(f"📧 Discovered {total} new HR/recruiting contacts (DB: {n_db}, HN: {n_hn}, GH MNC: {n_gh}, MNC Pages: {n_mnc}).")
+        print(f"📧 Discovered {total} new HR/recruiting contacts (DB: {n_db}, HN: {n_hn}, GH MNC: {n_gh}, ATS: {n_ats}, MNC Pages: {n_mnc}).")
     return total
 
 
@@ -486,7 +606,7 @@ RULES:
     return _fallback_cold_email(company, role_focus, profile)
 
 
-def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
+def send_queued_cold_emails(con=None, max_per_run: int = 3) -> int:
     """Safely send queued cold emails 24x7 with strict daily anti-spam cap and resume PDF attachment."""
     gmail_user = os.getenv("GMAIL_USER", "").strip()
     gmail_pass = os.getenv("GMAIL_APP_PASSWORD", "").strip()
@@ -498,9 +618,9 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
         return 0
 
     try:
-        daily_cap = max(1, min(15, int(os.getenv("COLD_EMAIL_DAILY_LIMIT", "8"))))
+        daily_cap = max(1, min(25, int(os.getenv("COLD_EMAIL_DAILY_LIMIT", "20"))))
     except ValueError:
-        daily_cap = 8
+        daily_cap = 20
 
     con = con or get_db()
     sent_24h = con.execute(

@@ -555,7 +555,7 @@ try:
 
     with tab_cold:
         st.caption(
-            "24×7 Autonomous Cold Email Engine — discovers public HR/recruiting emails from MNC career pages, HN hiring posts, and job listings in your sector, drafts tailored emails with Ayush_Saraswat_resume.pdf attached, and sends safely via Gmail (max 2/run, 8/day)."
+            "24×7 Autonomous Cold Email Engine — discovers public HR/recruiting emails from MNC career pages, ATS job boards, HN hiring posts, and job listings in your sector, drafts tailored emails with Ayush_Saraswat_resume.pdf attached, and sends safely via Gmail (max 3/run, 20/day)."
         )
         ce1, ce2, ce3, ce4 = st.columns(4)
         ce1.metric("HR Emails Found", len(cold_rows))
