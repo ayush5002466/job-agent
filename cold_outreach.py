@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import smtplib
 import socket
+from urllib.parse import unquote
 import requests
 
 from groq import Groq
@@ -113,6 +114,8 @@ def _is_valid_hr_email(email: str, require_hr_keyword: bool = True) -> bool:
         return False
     if any(b in local or b in domain for b in BLOCKED_LOCAL_HINTS):
         return False
+    if "%" in local or re.match(r"^(?:20|u00)[a-z]", local):
+        return False
     if any(domain.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".css", ".js")):
         return False
     if domain in FREE_MAIL_DOMAINS and not HR_LOCAL_RE.search(local):
@@ -169,7 +172,7 @@ def _scan_urls_for_hr_emails(company: str, domain_hint: str, urls: list[str]) ->
             r = requests.get(u, headers=BROWSER_HEADERS, timeout=7)
             if r.status_code != 200:
                 continue
-            for em in EMAIL_RE.findall(r.text):
+            for em in EMAIL_RE.findall(unquote(r.text)):
                 el = em.lower()
                 if el in seen_em:
                     continue
@@ -199,7 +202,7 @@ def _discover_from_db_descriptions(con) -> int:
             continue
         if not (TECH_ROLE_RE.search(f"{title} {desc[:400]}") or is_big_mnc(company)):
             continue
-        for em in EMAIL_RE.findall(desc):
+        for em in EMAIL_RE.findall(unquote(desc)):
             if _is_valid_hr_email(em, require_hr_keyword=False):
                 added += _queue_contact(
                     con,
@@ -310,7 +313,7 @@ def _discover_from_greenhouse_mncs(con, max_boards_per_run: int = 8) -> int:
                 return slug, comp, []
             seen = set()
             for j in r.json().get("jobs", [])[:60]:
-                txt = html.unescape(j.get("content") or "")
+                txt = html.unescape(unquote(j.get("content") or ""))
                 for em in EMAIL_RE.findall(txt):
                     el = em.lower()
                     if el in seen or not _is_valid_hr_email(el, require_hr_keyword=True):
@@ -400,6 +403,18 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 12) -> int:
 def discover_hr_contacts(con=None) -> int:
     """Run all automated HR/recruiting email finders and return newly queued count."""
     con = con or get_db()
+    # Clean up malformed URL-encoded %20 emails and auto-responder queues
+    con.execute(
+        """UPDATE cold_emails
+           SET status='FAILED', domain='invalid-encoded', error_msg='Malformed %20 email prefix'
+           WHERE email LIKE '20%' AND domain='ltm.com'"""
+    )
+    for row in con.execute("SELECT id, email FROM cold_emails WHERE status='QUEUED'").fetchall():
+        if not _is_valid_hr_email(row["email"], require_hr_keyword=False):
+            con.execute(
+                "UPDATE cold_emails SET status='FAILED', error_msg='Filtered auto-responder or invalid HR inbox' WHERE id=?",
+                (row["id"],),
+            )
     n_db = _discover_from_db_descriptions(con)
     n_hn = _discover_from_hn_hiring(con)
     n_gh = _discover_from_greenhouse_mncs(con, max_boards_per_run=8)
