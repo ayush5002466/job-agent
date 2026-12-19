@@ -18,6 +18,23 @@ CREATE TABLE IF NOT EXISTS applications (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_status ON applications(status);
+
+CREATE TABLE IF NOT EXISTS cold_emails (
+    id INTEGER PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    company TEXT,
+    domain TEXT,
+    role_focus TEXT,
+    source TEXT,
+    source_url TEXT,
+    status TEXT DEFAULT 'QUEUED',
+    subject TEXT,
+    body TEXT,
+    error_msg TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    sent_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_cold_status ON cold_emails(status);
 """
 
 def get_db():

@@ -358,8 +358,16 @@ try:
             st.code(links.get("github", "https://github.com/ayush5002466"), language=None)
             st.code(links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"), language=None)
 
-    tab_manual, tab_review, tab_submitted, tab_captcha, tab_all = st.tabs([
+    try:
+        cold_rows = con.execute("SELECT * FROM cold_emails ORDER BY CASE status WHEN 'SENT' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, COALESCE(sent_at, created_at) DESC, id DESC").fetchall()
+    except Exception:
+        cold_rows = []
+    cold_sent_count = sum(1 for r in cold_rows if r["status"] == "SENT")
+    cold_queued_count = sum(1 for r in cold_rows if r["status"] == "QUEUED")
+
+    tab_manual, tab_cold, tab_review, tab_submitted, tab_captcha, tab_all = st.tabs([
         f"🔗 Apply Yourself ({len(manual_jobs)})",
+        f"📧 Cold Outreach ({cold_sent_count} Sent / {cold_queued_count} Queued)",
         f"🤖 Auto-Apply Queue ({len(review_jobs)})",
         f"✅ Submitted ({len(submitted_jobs)})",
         f"🛑 Needs CAPTCHA ({len(captcha_jobs)})",
@@ -518,6 +526,38 @@ try:
             key_prefix="captcha",
             allow_actions=True,
         )
+
+    with tab_cold:
+        st.caption(
+            "24×7 Autonomous Cold Email Engine — discovers public HR/recruiting emails from MNC career pages, HN hiring posts, and job listings in your sector, drafts tailored emails with Ayush_Saraswat_resume.pdf attached, and sends safely via Gmail (max 2/run, 8/day)."
+        )
+        ce1, ce2, ce3, ce4 = st.columns(4)
+        ce1.metric("HR Emails Found", len(cold_rows))
+        ce2.metric("Sent (+ Resume PDF)", cold_sent_count)
+        ce3.metric("Queued (24×7 Drip)", cold_queued_count)
+        ce4.metric("Failed", sum(1 for r in cold_rows if r["status"] == "FAILED"))
+
+        cold_filter = st.selectbox("Filter Outreach Status", ["All", "SENT", "QUEUED", "FAILED"], key="cold_status_filter")
+        filtered_cold = [r for r in cold_rows if cold_filter == "All" or r["status"] == cold_filter]
+        if not filtered_cold:
+            st.info("No cold outreach contacts in this view yet — the next 10-minute workflow run will populate & start sending automatically.")
+        for r in filtered_cold[:100]:
+            mnc_badge = " [MNC]" if is_mnc_company(r["company"] or "") else ""
+            c_header = f"📧{mnc_badge} {fix_mojibake(r['company'] or '')} ({r['email']}) — {r['status']}"
+            with st.expander(c_header):
+                st.markdown(f"**HR Email:** `{r['email']}` | **Source:** `{r['source']}` | **Status:** `{r['status']}`")
+                if r["role_focus"]:
+                    st.markdown(f"**Sector / Role Focus:** {r['role_focus']}")
+                if r["source_url"]:
+                    st.markdown(f"**Found At:** [Source Link]({r['source_url']})")
+                if r["sent_at"]:
+                    st.markdown(f"**Sent At (UTC):** `{r['sent_at']}` (with `Ayush_Saraswat_resume.pdf` attached)")
+                if r["error_msg"]:
+                    st.warning(f"Error: {r['error_msg']}")
+                if r["subject"]:
+                    st.markdown(f"**Subject:** `{r['subject']}`")
+                if r["body"]:
+                    st.code(r["body"], language=None)
 
     with tab_all:
         if counts:

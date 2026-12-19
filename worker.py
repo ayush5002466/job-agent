@@ -509,4 +509,10 @@ if __name__ == "__main__":
         notify.notify_fresh_matches()
     except Exception as e:
         print(f"Alert email skipped: {e}")
+    try:
+        import cold_outreach
+
+        cold_outreach.run_cold_outreach()
+    except Exception as e:
+        print(f"Cold outreach skipped: {e}")
     print("🏁 Done.")
