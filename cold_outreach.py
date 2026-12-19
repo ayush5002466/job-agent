@@ -330,7 +330,7 @@ def _discover_from_greenhouse_mncs(con, max_boards_per_run: int = 8) -> int:
                 con,
                 em,
                 comp,
-                "Software / Backend Engineering Intern & New Grad",
+                "Software / Backend / AI Engineering",
                 "MNC Job Board JD",
                 src_url,
             )
@@ -388,7 +388,7 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 12) -> int:
                 con,
                 em,
                 comp,
-                "Software / Backend / AI Engineering Intern & New Grad",
+                "Software / Backend / AI Engineering",
                 "Company Career Page",
                 src_url,
             )
