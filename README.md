@@ -26,7 +26,8 @@ submit_universal.py                         APPLY_ON_SITE / CAPTCHA          col
 | [score.py](score.py) | Deterministic rule-based scoring (`85` early-career/intern match, stack overlap `55–80`, strict foreign-onsite & 3+ yr rejections). |
 | [answer.py](answer.py) | Generates concise, resume-grounded cover letters via Groq with deterministic fallbacks. |
 | [submit_universal.py](submit_universal.py) | Playwright form filler handling Ashby submissions, custom questions, resume uploads, and Gmail IMAP OTP verification ([otp_reader.py](otp_reader.py)). |
-| [cold_outreach.py](cold_outreach.py) | Automatically discovers public HR/recruiting emails (MNC career pages, Greenhouse JDs, HN Who's Hiring, vetted DB JDs), verifies DNS, and sends paced outreach with `Ayush_Saraswat_resume.pdf` attached (`8/day` cap). |
+| [cold_outreach.py](cold_outreach.py) | Automatically discovers public HR/recruiting emails (MNC career pages, Greenhouse/Ashby/Lever JDs, HN Who's Hiring, vetted DB JDs), verifies DNS, and sends paced outreach with `Ayush_Saraswat_resume.pdf` attached (`20/day` cap). |
+| [knowledge.py](knowledge.py) | Knowledge-Based Agent engine storing `company_knowledge`, symbolic `knowledge_facts`, Gmail IMAP reply/bounce learning, forward-chaining routing/outreach reasoning, and `decision_log`. |
 | [notify.py](notify.py) | Sends Gmail alert digests for newly discovered Big MNC & high-score (`≥ 80`) opportunities. |
 | [worker.py](worker.py) | Main orchestrator run every 10 minutes via `.github/workflows/agent.yml`. |
 | [view_drafts.py](view_drafts.py) | Streamlit Cloud dashboard (`Career Automation Hub`) with analytics, skill-gap matching, quick-copy profile, cold outreach logs, and cross-device override sync. |

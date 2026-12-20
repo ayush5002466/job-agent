@@ -378,9 +378,19 @@ try:
     cold_sent_count = sum(1 for r in cold_rows if r["status"] == "SENT")
     cold_queued_count = sum(1 for r in cold_rows if r["status"] == "QUEUED")
 
-    tab_manual, tab_cold, tab_review, tab_submitted, tab_captcha, tab_all = st.tabs([
+    try:
+        kb_companies = con.execute("SELECT * FROM company_knowledge ORDER BY confidence DESC, total_jobs DESC").fetchall()
+        kb_facts_count = con.execute("SELECT COUNT(*) FROM knowledge_facts").fetchone()[0]
+        kb_decisions = con.execute("SELECT * FROM decision_log ORDER BY id DESC LIMIT 120").fetchall()
+    except Exception:
+        kb_companies = []
+        kb_facts_count = 0
+        kb_decisions = []
+
+    tab_manual, tab_cold, tab_kb, tab_review, tab_submitted, tab_captcha, tab_all = st.tabs([
         f"🔗 Apply Yourself ({len(manual_jobs)})",
         f"📧 Cold Outreach ({cold_sent_count} Sent / {cold_queued_count} Queued)",
+        f"🧠 Knowledge Base ({len(kb_companies)})",
         f"🤖 Auto-Apply Queue ({len(review_jobs)})",
         f"✅ Submitted ({len(submitted_jobs)})",
         f"🛑 Needs CAPTCHA ({len(captcha_jobs)})",
@@ -584,6 +594,42 @@ try:
                     st.markdown(f"**Subject:** `{r['subject']}`")
                 if r["body"]:
                     st.code(r["body"], language=None)
+
+    with tab_kb:
+        st.caption(
+            "Knowledge-Based Agent Memory & Reasoning — learns company ATS behavior, CAPTCHA walls, bounces, and Gmail replies automatically to guide routing and outreach decisions."
+        )
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Companies Profiled", len(kb_companies))
+        k2.metric("Stored Knowledge Facts", kb_facts_count)
+        k3.metric("Logged Decisions", len(kb_decisions))
+        k4.metric("Human Replies Learned", sum(1 for c in kb_companies if (c["hr_human_reply_count"] or 0) > 0))
+
+        kb_strategies = sorted({c["strategy"] for c in kb_companies if c["strategy"]})
+        sel_strat = st.selectbox("Filter Company Strategy", ["All Strategies"] + kb_strategies, key="kb_strat_filter")
+        filtered_kb = [c for c in kb_companies if sel_strat == "All Strategies" or c["strategy"] == sel_strat]
+
+        st.subheader("Stored Company Beliefs")
+        if not filtered_kb:
+            st.info("Knowledge Base will populate on the next workflow run.")
+        for c in filtered_kb[:60]:
+            label = f"{c['company_name']} — {c['strategy']}  |  ATS: {c['ats_platform']} · Confidence: {int((c['confidence'] or 0) * 100)}%"
+            with st.expander(label):
+                st.markdown(f"**Belief:** {c['belief_summary']}")
+                st.markdown(
+                    f"**Jobs:** `{c['total_jobs']}` | **Submitted:** `{c['submitted_count']}` | "
+                    f"**CAPTCHA:** `{c['captcha_count']}` | **HR Sent/Bounce/Human:** "
+                    f"`{c['hr_sent_count']}` / `{c['hr_bounce_count']}` / `{c['hr_human_reply_count']}`"
+                )
+
+        st.subheader("Recent Agent Reasoning & Decisions")
+        if not kb_decisions:
+            st.info("No reasoning traces logged yet.")
+        for d in kb_decisions[:40]:
+            with st.expander(f"[{d['decision']}] {d['company'] or d['entity_id']} — Confidence {int((d['confidence'] or 0) * 100)}% ({d['created_at']})"):
+                st.markdown(f"**Reasoning:** {d['reasoning']}")
+                if d["facts_used"]:
+                    st.caption(f"Facts used: {d['facts_used']}")
 
     with tab_all:
         if counts:

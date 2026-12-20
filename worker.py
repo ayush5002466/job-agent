@@ -349,18 +349,26 @@ def _get_captcha_companies(con) -> set[str]:
 
 def auto_approve():
     con = get_db()
+    import knowledge
+
     captcha_companies = _get_captcha_companies(con)
     jobs = con.execute("SELECT * FROM applications WHERE status='DRAFTED'").fetchall()
     for job in jobs:
         if (job["score"] or 0) >= 60 and is_relevant_title(job["title"] or ""):
-            if _is_manual_portal(job["url"] or ""):
-                target_status = "APPLY_ON_SITE"
-            elif (job["company"] or "").strip().lower() in captcha_companies:
-                target_status = "NEEDS_MANUAL_CAPTCHA"
-            else:
-                target_status = "AWAITING_APPROVAL"
-            update_status(con, job["job_id"], target_status)
-            print(f"✅ Approved ({target_status}) {job['title']} @ {job['company']}")
+            plan = knowledge.decide_job_action(con, job, captcha_companies)
+            update_status(con, job["job_id"], plan["status"])
+            knowledge.log_decision(
+                con,
+                "job",
+                job["job_id"],
+                job["company"] or "",
+                plan["decision"],
+                plan["priority"],
+                plan["confidence"],
+                plan["reasoning"],
+                plan["facts"],
+            )
+            print(f"✅ Approved ({plan['status']} | {plan['decision']}) {job['title']} @ {job['company']}")
         else:
             update_status(
                 con,
@@ -495,6 +503,13 @@ if __name__ == "__main__":
     discover.discover()
     cleanup_ineligible()
     sync_manual_overrides()
+    try:
+        import knowledge
+
+        learned = knowledge.sync_knowledge_base(poll_gmail=True)
+        print(f"🧠 Synced Knowledge Base ({learned} companies profiled).")
+    except Exception as e:
+        print(f"Knowledge sync skipped: {e}")
     score.score_pending()
     answer.draft_for_scored()
     auto_approve()
@@ -515,4 +530,10 @@ if __name__ == "__main__":
         cold_outreach.run_cold_outreach()
     except Exception as e:
         print(f"Cold outreach skipped: {e}")
+    try:
+        import knowledge
+
+        knowledge.sync_knowledge_base(poll_gmail=False)
+    except Exception as e:
+        print(f"Post-run knowledge update skipped: {e}")
     print("🏁 Done.")

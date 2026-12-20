@@ -35,6 +35,54 @@ CREATE TABLE IF NOT EXISTS cold_emails (
     sent_at TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_cold_status ON cold_emails(status);
+
+CREATE TABLE IF NOT EXISTS company_knowledge (
+    company_key TEXT PRIMARY KEY,
+    company_name TEXT,
+    primary_domain TEXT,
+    ats_platform TEXT,
+    is_mnc INTEGER DEFAULT 0,
+    total_jobs INTEGER DEFAULT 0,
+    submitted_count INTEGER DEFAULT 0,
+    captcha_count INTEGER DEFAULT 0,
+    failed_count INTEGER DEFAULT 0,
+    rejected_count INTEGER DEFAULT 0,
+    avg_score REAL DEFAULT 0,
+    hr_sent_count INTEGER DEFAULT 0,
+    hr_bounce_count INTEGER DEFAULT 0,
+    hr_auto_reply_count INTEGER DEFAULT 0,
+    hr_human_reply_count INTEGER DEFAULT 0,
+    strategy TEXT,
+    confidence REAL DEFAULT 0.5,
+    belief_summary TEXT,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_facts (
+    id INTEGER PRIMARY KEY,
+    subject TEXT NOT NULL,
+    predicate TEXT NOT NULL,
+    object TEXT NOT NULL,
+    confidence REAL DEFAULT 0.8,
+    source TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(subject, predicate, object)
+);
+CREATE INDEX IF NOT EXISTS idx_kfacts_subj ON knowledge_facts(subject);
+
+CREATE TABLE IF NOT EXISTS decision_log (
+    id INTEGER PRIMARY KEY,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT,
+    company TEXT,
+    decision TEXT NOT NULL,
+    priority_score REAL DEFAULT 0,
+    confidence REAL DEFAULT 0.5,
+    reasoning TEXT,
+    facts_used TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_created ON decision_log(created_at);
 """
 
 def get_db():

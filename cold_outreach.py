@@ -631,21 +631,16 @@ def send_queued_cold_emails(con=None, max_per_run: int = 3) -> int:
         print(f"⏸️ Cold email daily safety cap reached ({sent_24h}/{daily_cap} sent in last 24h).")
         return 0
 
-    queued = con.execute("SELECT * FROM cold_emails WHERE status='QUEUED' ORDER BY id ASC").fetchall()
-    if not queued:
-        return 0
+    import knowledge
 
-    # Prioritize Big MNCs first, then corporate domains over free webmail
-    queued_sorted = sorted(
-        queued,
-        key=lambda r: (
-            1 if is_big_mnc(r["company"] or "") else 0,
-            0 if (r["domain"] or "").lower() in FREE_MAIL_DOMAINS else 1,
-            r["id"],
-        ),
-        reverse=True,
+    selected = knowledge.select_outreach_targets(
+        con,
+        max_per_run=min(max_per_run, remaining_today),
+        limit_pool=remaining_today,
     )
-    batch = queued_sorted[: min(max_per_run, remaining_today)]
+    if not selected:
+        return 0
+    batch = [row for row, _ in selected]
     profile = load_profile()
     resume_bytes = RESUME_PATH.read_bytes()
     sender_name = profile.get("name", "Ayush Saraswat")
