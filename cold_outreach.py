@@ -35,7 +35,7 @@ BLOCKED_LOCAL_HINTS = (
     "helpdesk", "ta-ops", "applicationsreview",
     "privacy", "legal", "security", "dpo", "abuse", "dmca", "press", "media",
     "investor", "ir", "billing", "invoice", "sales", "marketing", "newsletter",
-    "accomm", "accessib", "disab", "eeo",
+    "accomm", "accomod", "accessib", "disab", "eeo", "servicenow",
     "postmaster", "webmaster", "hostmaster", "admin", "bounce", "mailer-daemon",
     "example", "sentry", "wixpress",
 )
@@ -110,7 +110,7 @@ def _is_valid_hr_email(email: str, require_hr_keyword: bool = True) -> bool:
     if "@" not in em or len(em) > 90:
         return False
     local, domain = em.split("@", 1)
-    if not local or not domain or "." not in domain:
+    if not local or not domain or "." not in domain or not re.match(r"^[a-z0-9]", local):
         return False
     if any(b in local or b in domain for b in BLOCKED_LOCAL_HINTS):
         return False

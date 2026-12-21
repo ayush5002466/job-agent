@@ -13,7 +13,7 @@ BOUNCE_RE = re.compile(
     re.I,
 )
 AUTO_REPLY_RE = re.compile(
-    r"(?:check\s+out\s+our\s+careers\s+page|ticket\s+created|jira|zendesk|out\s+of\s+office|auto[- ]?reply|"
+    r"(?:check\s+out\s+our\s+careers\s+page|ticket\s+created|jira|zendesk|servicenow|out\s+of\s+office|auto[- ]?reply|"
     r"do\s+not\s+reply|request\s+receipt|we\s+have\s+received\s+your\s+inquiry|deemed\s+export\s+license)",
     re.I,
 )
@@ -63,7 +63,11 @@ def _detect_ats(url: str) -> str:
 
 def store_fact(con, subject: str, predicate: str, obj: str, confidence: float = 0.85, source: str = "system") -> None:
     """Persist or reinforce a normalized knowledge triple (subject, predicate, object)."""
-    subj = _norm_company(subject) if subject and "@" not in subject else (subject or "").lower().strip()
+    s_raw = (subject or "").strip().lower()
+    if "@" in s_raw or re.match(r"^[a-z0-9.-]+\.[a-z]{2,}$", s_raw):
+        subj = s_raw
+    else:
+        subj = _norm_company(subject)
     if not subj or not predicate or not obj:
         return
     con.execute(
@@ -182,7 +186,7 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 25) -> dict[str, int]:
                         break
 
             if matched_comp:
-                if AUTO_REPLY_RE.search(combined) or "noreply" in sender or "atlassian.net" in sender or "zendesk" in sender:
+                if AUTO_REPLY_RE.search(combined) or any(h in sender for h in ("noreply", "atlassian.net", "zendesk", "servicenow", "postmaster")):
                     store_fact(con, matched_comp, "hr_inbox_behavior", "auto_responder_ticket_or_portal", 0.92, "gmail_feedback")
                     store_fact(con, sender_dom, "email_outcome", "auto_responder", 0.92, "gmail_feedback")
                     stats["auto_replies"] += 1
