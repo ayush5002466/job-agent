@@ -29,18 +29,21 @@ from job_utils import (
 EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(?:com|org|net|io|co|in|ai|dev|tech|uk|de))\b", re.I)
 HR_LOCAL_RE = re.compile(
     r"(hr|career|careers|job|jobs|talent|recruit|recruitment|recruiting|hiring|"
-    r"intern|internships|campus|university|earlycareer|early|resume|resumes|fresher|join)",
+    r"intern|internships|campus|university|earlycareer|early|resume|resumes|fresher|join|"
+    r"ceo|founder|founders|cofounder|cto|people|peopleops)",
     re.I,
 )
+LEADERSHIP_LOCAL_RE = re.compile(r"\b(?:ceo|founder|founders|cofounder|cto)\b", re.I)
 BLOCKED_LOCAL_HINTS = (
     "noreply", "no-reply", "donotreply", "do-not-reply", "support", "customercare",
     "helpdesk", "ta-ops", "applicationsreview",
     "privacy", "legal", "security", "dpo", "abuse", "dmca", "press", "media",
-    "investor", "ir", "billing", "invoice", "sales", "marketing", "newsletter",
+    "investor", "billing", "invoice", "sales", "marketing", "newsletter",
     "accomm", "accomod", "accessib", "disab", "eeo", "servicenow",
     "postmaster", "webmaster", "hostmaster", "admin", "bounce", "mailer-daemon",
     "example", "sentry", "wixpress",
 )
+BLOCKED_EXACT_TOKENS = {"ir"}
 FREE_MAIL_DOMAINS = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "protonmail.com", "icloud.com"}
 REGIONAL_EMAIL_TOKENS = {"us", "uk", "eu", "emea", "germany", "fr", "ca", "anz", "latam", "jp"}
 NON_TECH_COMP_RE = re.compile(
@@ -102,6 +105,37 @@ MNC_CAREER_PAGES = [
     ("Qualcomm", "qualcomm.com", ["https://www.qualcomm.com/company/careers/internships"]),
     ("Deloitte", "deloitte.com", ["https://www2.deloitte.com/in/en/careers/students.html"]),
     ("Accenture", "accenture.com", ["https://www.accenture.com/in-en/careers"]),
+    ("Chargebee", "chargebee.com", ["https://www.chargebee.com/company/careers/", "https://www.chargebee.com/company/about-us/"]),
+    ("Hasura", "hasura.io", ["https://hasura.io/careers/", "https://hasura.io/about/"]),
+    ("Sprinklr", "sprinklr.com", ["https://www.sprinklr.com/careers/", "https://www.sprinklr.com/about-us/"]),
+    ("Druva", "druva.com", ["https://www.druva.com/about/careers", "https://www.druva.com/about/leadership"]),
+    ("Cashfree", "cashfree.com", ["https://www.cashfree.com/careers/", "https://www.cashfree.com/about-us/"]),
+    ("Juspay", "juspay.in", ["https://juspay.in/careers", "https://juspay.in/about"]),
+    ("Pine Labs", "pinelabs.com", ["https://www.pinelabs.com/careers", "https://www.pinelabs.com/about-us"]),
+    ("InMobi", "inmobi.com", ["https://www.inmobi.com/company/careers/", "https://www.inmobi.com/company/leadership/"]),
+    ("Dream11", "dream11.com", ["https://www.dreamsports.group/careers/", "https://www.dreamsports.group/leadership/"]),
+    ("Urban Company", "urbancompany.com", ["https://www.urbancompany.com/careers", "https://www.urbancompany.com/about"]),
+    ("Nykaa", "nykaa.com", ["https://www.nykaa.com/careers"]),
+    ("Ather Energy", "atherenergy.com", ["https://www.atherenergy.com/careers", "https://www.atherenergy.com/team"]),
+    ("Sarvam AI", "sarvam.ai", ["https://www.sarvam.ai/careers", "https://www.sarvam.ai/about"]),
+    ("Krutrim", "olakrutrim.com", ["https://www.olakrutrim.com/careers", "https://www.olakrutrim.com/about"]),
+    ("Appsmith", "appsmith.com", ["https://www.appsmith.com/careers", "https://www.appsmith.com/about"]),
+    ("Chatwoot", "chatwoot.com", ["https://www.chatwoot.com/careers", "https://www.chatwoot.com/about"]),
+    ("ToolJet", "tooljet.com", ["https://www.tooljet.com/careers", "https://www.tooljet.com/about"]),
+    ("SigNoz", "signoz.io", ["https://signoz.io/careers/", "https://signoz.io/about/"]),
+    ("Sprinto", "sprinto.com", ["https://sprinto.com/careers/", "https://sprinto.com/about-us/"]),
+    ("Plane", "plane.so", ["https://plane.so/careers", "https://plane.so/about"]),
+    ("Cal.com", "cal.com", ["https://cal.com/jobs", "https://cal.com/about"]),
+    ("Appwrite", "appwrite.io", ["https://appwrite.io/careers", "https://appwrite.io/company"]),
+    ("Birlasoft", "birlasoft.com", ["https://www.birlasoft.com/careers"]),
+    ("Zensar", "zensar.com", ["https://www.zensar.com/careers"]),
+    ("Hexaware", "hexaware.com", ["https://hexaware.com/careers/"]),
+    ("Tata Elxsi", "tataelxsi.com", ["https://www.tataelxsi.com/careers"]),
+    ("KPIT", "kpit.com", ["https://www.kpit.com/careers/"]),
+    ("Confluent", "confluent.io", ["https://www.confluent.io/careers/", "https://www.confluent.io/about/"]),
+    ("HashiCorp", "hashicorp.com", ["https://www.hashicorp.com/careers"]),
+    ("Grafana Labs", "grafana.com", ["https://grafana.com/about/careers/", "https://grafana.com/about/team/"]),
+    ("Docker", "docker.com", ["https://www.docker.com/careers/"]),
 ]
 
 
@@ -112,6 +146,11 @@ def _ensure_tables(con) -> None:
             checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )"""
     )
+    cols = {r[1] for r in con.execute("PRAGMA table_info(cold_emails)").fetchall()}
+    if "followup_count" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN followup_count INTEGER DEFAULT 0")
+    if "followup_sent_at" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN followup_sent_at TIMESTAMP")
 
 
 def _is_valid_hr_email(email: str, require_hr_keyword: bool = True) -> bool:
@@ -124,6 +163,8 @@ def _is_valid_hr_email(email: str, require_hr_keyword: bool = True) -> bool:
     if any(b in local or b in domain for b in BLOCKED_LOCAL_HINTS):
         return False
     local_tokens = {t for t in re.split(r"[._-]+", local) if t}
+    if local_tokens & BLOCKED_EXACT_TOKENS:
+        return False
     if local_tokens & REGIONAL_EMAIL_TOKENS:
         return False
     if "%" in local or re.match(r"^(?:20|u00)[a-z]", local):
@@ -549,8 +590,8 @@ def _discover_from_ats_boards(con, max_boards_per_run: int = 10) -> int:
     return added
 
 
-def _discover_from_mnc_pages(con, max_domains_per_run: int = 25) -> int:
-    """Incrementally scan MNC & discovered tech company career pages (25 per 10-min run, 24x7)."""
+def _discover_from_mnc_pages(con, max_domains_per_run: int = 35) -> int:
+    """Incrementally scan MNC & discovered tech company career/leadership pages (35 per 10-min run, 24x7)."""
     _ensure_tables(con)
     scanned = {r[0] for r in con.execute("SELECT domain FROM cold_scanned_domains").fetchall()}
 
@@ -574,7 +615,7 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 25) -> int:
                 break
             comp = fix_mojibake(r["company"] or "").strip()
             slug = re.sub(r"[^a-z0-9]", "", comp.lower())
-            if len(slug) < 3 or any(b in comp.lower() for b in BLOCKED_SPAM_COMPANIES):
+            if len(slug) < 3 or not _is_relevant_cold_company(comp, f"{slug}.com"):
                 continue
             dom = f"{slug}.com"
             if dom in seen_domains:
@@ -587,6 +628,8 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 25) -> int:
                     [
                         f"https://{dom}/careers",
                         f"https://{dom}/jobs",
+                        f"https://{dom}/about",
+                        f"https://{dom}/team",
                         f"https://{dom}/contact",
                         f"https://{slug}.in/careers",
                     ],
@@ -606,12 +649,19 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 25) -> int:
     for (_, dom, _), hits in zip(batch, results):
         con.execute("INSERT OR IGNORE INTO cold_scanned_domains (domain) VALUES (?)", (dom,))
         for em, comp, src_url in hits:
+            local = em.split("@", 1)[0]
+            if LEADERSHIP_LOCAL_RE.search(local):
+                role_label = "CEO / Founder Leadership — Software & AI Engineering"
+                src_label = "Company Leadership Page"
+            else:
+                role_label = "Software / Backend / AI Engineering"
+                src_label = "Company Career Page"
             added += _queue_contact(
                 con,
                 em,
                 comp,
-                "Software / Backend / AI Engineering",
-                "Company Career Page",
+                role_label,
+                src_label,
                 src_url,
             )
     con.commit()
@@ -662,7 +712,7 @@ def discover_hr_contacts(con=None) -> int:
     n_hn = _discover_from_hn_hiring(con)
     n_gh = _discover_from_greenhouse_mncs(con, max_boards_per_run=10)
     n_ats = _discover_from_ats_boards(con, max_boards_per_run=10)
-    n_mnc = _discover_from_mnc_pages(con, max_domains_per_run=25)
+    n_mnc = _discover_from_mnc_pages(con, max_domains_per_run=35)
     con.commit()
     total = n_db + n_hn + n_gh + n_ats + n_mnc
     if total:
@@ -756,8 +806,79 @@ RULES:
     return _fallback_cold_email(company, enriched_focus, profile)
 
 
+def draft_followup_email(company: str, orig_subject: str, role_focus: str, profile: dict) -> tuple[str, str]:
+    """Build a crisp, polite 1-week follow-up email (never repeated more than once per contact)."""
+    name = profile.get("name", "Ayush Saraswat")
+    links = profile.get("links") or {}
+    github = links.get("github", "https://github.com/ayush5002466")
+    portfolio = links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/")
+    base_subj = (orig_subject or f"Software / Backend Engineering Inquiry — {company}").strip()
+    subj = base_subj if base_subj.lower().startswith("re:") else f"Re: {base_subj}"
+    focus_line = f" regarding {role_focus}" if role_focus else ""
+    body = (
+        f"Hello {company} Team,\n\n"
+        f"I hope your week is going well. I am gently following up on my note from last week{focus_line}.\n\n"
+        f"I am {name} (B.Tech CSE AI, PSIT AKTU, graduating 2028) working with Java 21, Spring Boot, PostgreSQL 17, Docker, Python, "
+        f"and REST APIs, and would love to be considered for any Software, Backend, or AI Engineering internship or entry-level openings.\n\n"
+        f"I have re-attached my resume PDF for convenience. Thank you very much for your time.\n\n"
+        f"Best regards,\n{name}\n"
+        f"GitHub: {github}\n"
+        f"Portfolio: {portfolio}\n"
+    )
+    return subj[:160], body
+
+
+def _select_due_followups(con, limit: int = 1) -> list:
+    """Select verified SENT contacts >= 7 days old with 0 prior follow-ups, skipping bounces, auto-responders & human replies."""
+    if limit <= 0:
+        return []
+    rows = con.execute(
+        """SELECT * FROM cold_emails
+           WHERE status='SENT'
+             AND COALESCE(followup_count, 0) = 0
+             AND sent_at IS NOT NULL
+             AND sent_at <= datetime('now', '-7 days')
+           ORDER BY sent_at ASC, id ASC"""
+    ).fetchall()
+    if not rows:
+        return []
+
+    bad_domains = {
+        r[0].lower()
+        for r in con.execute(
+            "SELECT subject FROM knowledge_facts WHERE predicate='email_outcome' AND object IN ('hard_bounce', 'auto_responder')"
+        ).fetchall()
+        if r[0]
+    }
+    skip_companies = {
+        r[0].lower()
+        for r in con.execute(
+            "SELECT company_name FROM company_knowledge WHERE strategy IN ('AVOID_BOUNCE', 'AUTO_RESPONDER', 'HUMAN_RESPONSIVE') OR COALESCE(hr_human_reply_count, 0) > 0"
+        ).fetchall()
+        if r[0]
+    }
+
+    due = []
+    for r in rows:
+        em = (r["email"] or "").strip().lower()
+        comp = (r["company"] or "").strip()
+        dom = (r["domain"] or "").strip().lower()
+        if dom in bad_domains or comp.lower() in skip_companies:
+            continue
+        if not _is_valid_hr_email(em, require_hr_keyword=False):
+            continue
+        if not _is_relevant_cold_company(comp, dom):
+            continue
+        if not _domain_resolves(dom):
+            continue
+        due.append(r)
+        if len(due) >= limit:
+            break
+    return due
+
+
 def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
-    """Safely send queued cold emails 24x7 with strict daily anti-spam cap and resume PDF attachment."""
+    """Safely send queued cold emails + 1-week follow-ups 24x7 within daily anti-spam cap."""
     gmail_user = os.getenv("GMAIL_USER", "").strip()
     gmail_pass = os.getenv("GMAIL_APP_PASSWORD", "").strip()
     if not gmail_user or not gmail_pass:
@@ -773,8 +894,11 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
         daily_cap = 10
 
     con = con or get_db()
+    _ensure_tables(con)
     sent_24h = con.execute(
-        "SELECT COUNT(*) FROM cold_emails WHERE status='SENT' AND sent_at >= datetime('now', '-24 hours')"
+        """SELECT COUNT(*) FROM cold_emails
+           WHERE (status='SENT' AND sent_at >= datetime('now', '-24 hours'))
+              OR (followup_sent_at IS NOT NULL AND followup_sent_at >= datetime('now', '-24 hours'))"""
     ).fetchone()[0]
     remaining_today = daily_cap - sent_24h
     if remaining_today <= 0:
@@ -783,14 +907,24 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
 
     import knowledge
 
-    selected = knowledge.select_outreach_targets(
-        con,
-        max_per_run=min(max_per_run, remaining_today),
-        limit_pool=remaining_today,
+    run_budget = min(max_per_run, remaining_today)
+    due_followups = _select_due_followups(con, limit=min(1, run_budget))
+    fresh_budget = max(0, run_budget - len(due_followups))
+    selected = (
+        knowledge.select_outreach_targets(con, max_per_run=fresh_budget, limit_pool=remaining_today)
+        if fresh_budget > 0
+        else []
     )
-    if not selected:
-        return 0
     batch = [row for row, _ in selected]
+    if len(batch) < fresh_budget:
+        extra_followups = _select_due_followups(con, limit=run_budget - len(batch))
+        due_ids = {r["id"] for r in due_followups}
+        for er in extra_followups:
+            if er["id"] not in due_ids:
+                due_followups.append(er)
+
+    if not batch and not due_followups:
+        return 0
     profile = load_profile()
     resume_bytes = RESUME_PATH.read_bytes()
     sender_name = profile.get("name", "Ayush Saraswat")
@@ -838,6 +972,47 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
                     )
                     con.commit()
                     print(f"❌ Cold email failed ({to_email}): {send_err}")
+
+            for frow in due_followups:
+                to_email = (frow["email"] or "").strip()
+                company = frow["company"] or "Company"
+                role_focus = frow["role_focus"] or ""
+                subject, body = draft_followup_email(company, frow["subject"] or "", role_focus, profile)
+
+                msg = EmailMessage()
+                msg["Subject"] = subject
+                msg["From"] = f"{sender_name} <{gmail_user}>"
+                msg["To"] = to_email
+                msg.set_content(body)
+                msg.add_attachment(
+                    resume_bytes,
+                    maintype="application",
+                    subtype="pdf",
+                    filename=RESUME_PATH.name,
+                )
+
+                try:
+                    server.send_message(msg)
+                    con.execute(
+                        """UPDATE cold_emails
+                           SET followup_count = COALESCE(followup_count, 0) + 1,
+                               followup_sent_at = CURRENT_TIMESTAMP
+                           WHERE id=?""",
+                        (frow["id"],),
+                    )
+                    con.commit()
+                    sent_count += 1
+                    print(f"🔁 Sent 7-day follow-up + resume -> {to_email} ({company})")
+                except Exception as ferr:
+                    con.execute(
+                        """UPDATE cold_emails
+                           SET followup_count = COALESCE(followup_count, 0) + 1,
+                               error_msg = ?
+                           WHERE id=?""",
+                        (f"7-day follow-up failed: {str(ferr)[:200]}", frow["id"]),
+                    )
+                    con.commit()
+                    print(f"❌ 7-day follow-up failed ({to_email}): {ferr}")
     except Exception as smtp_err:
         print(f"Cold outreach SMTP connection error: {smtp_err}")
 

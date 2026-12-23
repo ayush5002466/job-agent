@@ -587,7 +587,8 @@ try:
                 if r["source_url"]:
                     st.markdown(f"**Found At:** [Source Link]({r['source_url']})")
                 if r["sent_at"]:
-                    st.markdown(f"**Sent At (UTC):** `{r['sent_at']}` (with `Ayush_Saraswat_resume.pdf` attached)")
+                    fu_note = f" | **7-Day Follow-Up Sent:** `{r['followup_sent_at']}`" if ("followup_sent_at" in r.keys() and r["followup_sent_at"]) else ""
+                    st.markdown(f"**Sent At (UTC):** `{r['sent_at']}` (with `Ayush_Saraswat_resume.pdf` attached){fu_note}")
                 if r["error_msg"]:
                     st.warning(f"Error: {r['error_msg']}")
                 if r["subject"]:

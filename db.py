@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS cold_emails (
     body TEXT,
     error_msg TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    sent_at TIMESTAMP
+    sent_at TIMESTAMP,
+    followup_count INTEGER DEFAULT 0,
+    followup_sent_at TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_cold_status ON cold_emails(status);
 
@@ -90,6 +92,11 @@ def get_db():
     con = sqlite3.connect(DB)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(cold_emails)").fetchall()}
+    if "followup_count" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN followup_count INTEGER DEFAULT 0")
+    if "followup_sent_at" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN followup_sent_at TIMESTAMP")
     return con
 
 def update_status(con, job_id, status, **fields):
