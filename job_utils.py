@@ -299,6 +299,65 @@ def load_profile() -> dict:
     }
 
 
+CANDIDATE_PROFILE_PATH = Path("candidate_profile.json")
+
+
+def load_candidate_profile() -> dict:
+    """Load central candidate_profile.json merged with verified profile.yaml basics (no fabricated fields)."""
+    import json
+    for path in (CANDIDATE_PROFILE_PATH, Path("extension/candidate_profile.json")):
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    base = load_profile()
+    links = base.get("links") or {}
+    return {
+        "schema_version": 2,
+        "personal": {
+            "first_name": base.get("first_name", "Ayush"),
+            "last_name": base.get("last_name", "Saraswat"),
+            "full_name": base.get("name", "Ayush Saraswat"),
+            "email": base.get("email", "ayushsaraswat861@gmail.com"),
+            "phone": base.get("phone", "+919555171241"),
+            "country_code": "+91",
+            "country": "India",
+            "city": "Kanpur",
+            "state": "Uttar Pradesh",
+            "location": base.get("location", "Kanpur, Uttar Pradesh, India"),
+            "postal_code": "",
+        },
+        "education": {
+            "degree": "Bachelor of Technology (B.Tech)",
+            "specialisation": "Computer Science Engineering with Artificial Intelligence",
+            "college": "PSIT",
+            "school_full": "Pranveer Singh Institute of Technology (PSIT), AKTU",
+            "university": "AKTU",
+            "expected_graduation": "2028",
+            "current_status": "Undergraduate student",
+            "experience_level": "Fresher",
+        },
+        "skills": {"all": list(base.get("skills") or [])},
+        "projects": list(base.get("projects") or []),
+        "achievements": list(base.get("achievements") or []),
+        "links": {
+            "linkedin": links.get("linkedin", "https://www.linkedin.com/in/ayush-saraswat/"),
+            "github": links.get("github", "https://github.com/ayush5002466"),
+            "portfolio": links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"),
+        },
+        "resume": {
+            "filename": "Ayush_Saraswat_resume.pdf",
+            "mime_type": "application/pdf",
+            "approved": True,
+        },
+        "voluntary_disclosures": {"gender": None, "disability": None, "race_ethnicity": None, "veteran": None},
+        "legal_declarations": {},
+    }
+
+
 def fix_mojibake(text: str) -> str:
     """Repair common UTF-8-decoded-as-Latin-1 sequences (e.g. em-dash, curly apostrophe)."""
     if not text:

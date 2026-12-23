@@ -21,6 +21,7 @@ from job_utils import (
     is_job_expired,
     is_relevant_title,
     is_suspicious_or_unpaid,
+    load_candidate_profile,
 )
 
 
@@ -433,18 +434,20 @@ def _normalize_override_entry(raw_val) -> dict | None:
         st = raw_val.strip().upper()
         if st not in _ALLOWED_OVERRIDE_STATUSES:
             return None
-        return {"status": st, "updated_at": "", "note": "", "source": "sync", "unsupported_fields": []}
+        return {"status": st, "updated_at": "", "note": "", "source": "sync", "unsupported_fields": [], "form_report": None}
     if isinstance(raw_val, dict):
         st = str(raw_val.get("status") or "").strip().upper()
         if st not in _ALLOWED_OVERRIDE_STATUSES:
             return None
         fields = raw_val.get("unsupported_fields")
+        form_rep = raw_val.get("form_report") if isinstance(raw_val.get("form_report"), dict) else None
         return {
             "status": st,
             "updated_at": str(raw_val.get("updated_at") or "").strip(),
             "note": str(raw_val.get("note") or "").strip(),
             "source": str(raw_val.get("source") or "extension").strip()[:40],
             "unsupported_fields": [str(f)[:80] for f in fields[:15]] if isinstance(fields, list) else [],
+            "form_report": form_rep,
         }
     return None
 
@@ -540,10 +543,65 @@ def sync_manual_overrides():
         fields = {"event_note": note_text or f"Synced override -> {st_val}", "event_source": entry["source"] or "extension"}
         if note_text:
             fields["rationale"] = note_text[:300]
+        if entry.get("form_report"):
+            fields["form_report"] = json.dumps(entry["form_report"], ensure_ascii=False)[:4000]
         update_status(con, jid, st_val, **fields)
         applied += 1
     if applied:
         print(f"🔁 Synced {applied} cross-device manual status updates into DB.")
+
+
+def sync_answer_memory():
+    """Merge local and GitHub data/answer_memory.json into DB (keeping legal declarations company-scoped)."""
+    items = []
+    local_path = Path("data/answer_memory.json")
+    for src_loader in (
+        lambda: json.loads(local_path.read_text(encoding="utf-8")) if local_path.exists() else [],
+        lambda: requests.get("https://raw.githubusercontent.com/ayush5002466/job-agent/main/data/answer_memory.json", timeout=8).json(),
+    ):
+        try:
+            data = src_loader()
+            if isinstance(data, list):
+                items.extend(x for x in data if isinstance(x, dict))
+        except Exception:
+            pass
+    if not items:
+        return 0
+    con = get_db()
+    upserted = 0
+    for it in items:
+        akey = str(it.get("answer_key") or "").strip()[:120]
+        nq = str(it.get("normalized_question") or "").strip()[:300]
+        ans = str(it.get("answer_value") or "").strip()[:1500]
+        if not akey or not nq or not ans or not it.get("confirmed", True):
+            continue
+        cat = str(it.get("category") or "UNKNOWN").upper()[:40]
+        scope = "company_specific" if cat in ("E_LEGAL_DECLARATIONS", "LEGAL_DECLARATION") else str(it.get("scope") or "universal")[:30]
+        con.execute(
+            """INSERT INTO answer_memory (answer_key, normalized_question, canonical_field, answer_value, category, scope, company, ats_platform, confirmed, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, COALESCE(?, CURRENT_TIMESTAMP))
+               ON CONFLICT(answer_key) DO UPDATE SET
+                 answer_value=excluded.answer_value,
+                 canonical_field=excluded.canonical_field,
+                 category=excluded.category,
+                 scope=excluded.scope,
+                 updated_at=excluded.updated_at""",
+            (
+                akey,
+                nq,
+                str(it.get("canonical_field") or "")[:60],
+                ans,
+                cat,
+                scope,
+                str(it.get("company") or "")[:80],
+                str(it.get("ats_platform") or "")[:50],
+                it.get("updated_at"),
+            ),
+        )
+        upserted += 1
+    con.commit()
+    con.close()
+    return upserted
 
 
 def rescue_stranded_jobs():
@@ -831,10 +889,22 @@ def export_extension_jobs():
         for r in rows
         if r["status"] in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER") and r["url"]
     ]
+    verified_answers = []
+    try:
+        ans_rows = con.execute(
+            """SELECT answer_key, normalized_question, canonical_field, answer_value, category, scope, company, ats_platform, updated_at
+               FROM answer_memory WHERE confirmed=1 ORDER BY updated_at DESC LIMIT 200"""
+        ).fetchall()
+        verified_answers = [dict(ar) for ar in ans_rows]
+    except Exception:
+        pass
+
     payload = {
         "counts": counts,
         "jobs": jobs_out,
         "submitted_urls": submitted_urls[:1000],
+        "candidate_profile": load_candidate_profile(),
+        "verified_answers": verified_answers,
         "email_health": email_health,
         "recruiter_intel": recruiter_intel,
         "outreach_registry": {
@@ -881,6 +951,7 @@ if __name__ == "__main__":
     _safe_step("discover", discover.discover)
     _safe_step("cleanup", cleanup_ineligible)
     _safe_step("sync_overrides", sync_manual_overrides)
+    _safe_step("sync_answer_memory", sync_answer_memory)
 
     def _kb_step():
         global replies_learned

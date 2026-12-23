@@ -2,6 +2,13 @@ const DASHBOARD_URL = "https://ayush-job-agent.streamlit.app";
 let currentTabStatus = "APPLY_ON_SITE";
 let loadedData = null;
 let loadedSyncState = null;
+let currentReport = null;
+let currentProfile = null;
+
+function setOpStatus(msg) {
+  const el = document.getElementById("op-status");
+  if (el) el.textContent = msg;
+}
 
 function formatShortTime(iso) {
   if (!iso) return "--";
@@ -25,6 +32,25 @@ function formatDeliveryLabel(ds) {
     UNKNOWN: "Email: Unknown",
   };
   return map[ds] || "";
+}
+
+function renderReportUI(report) {
+  currentReport = report || null;
+  document.getElementById("cur-company").textContent = report?.company || "No application form";
+  document.getElementById("cur-title").textContent = report?.jobTitle || "Open a job page";
+  document.getElementById("cur-platform").textContent = report?.platform || "--";
+  if (report) {
+    const done = Number(report.filledCount || 0) + Number(report.alreadyFilledCount || 0);
+    const unresolved = Number(report.needsReviewCount || 0) + Number(report.unknownCount || 0) + Number(report.dropdownFailedCount || 0) + Number(report.validationErrorCount || 0);
+    document.getElementById("cur-fields").textContent = `${done}/${report.totalDetected} (${unresolved} review)`;
+    document.getElementById("cur-resume").textContent = report.resumeStatus || "--";
+    document.getElementById("cur-pct").textContent = `${report.completionPercent || 0}%`;
+    document.getElementById("prog-fill").style.width = `${Math.min(100, Number(report.completionPercent || 0))}%`;
+    setOpStatus(
+      `${report.validationStatus}: ${done}/${report.totalDetected} filled (${report.completionPercent}%), Resume: ${report.resumeStatus}` +
+      (report.dropdownFailedCount ? `, ${report.dropdownFailedCount} dropdown(s) failed` : "")
+    );
+  }
 }
 
 function renderSyncTelemetry() {
@@ -78,7 +104,7 @@ function renderSyncTelemetry() {
     const hum = Number(ri.human_actionable_count || 0);
     const aut = Number(ri.automated_count || 0);
     riEl.textContent = hum > 0
-      ? `💬 Recruiter Replies: ${hum} Human Actionable · ${aut} Automated (no action)`
+      ? `💬 Recruiter Replies: ${hum} Human Actionable · ${aut} Automated`
       : `Recruiter Replies: 0 Human · ${aut} Automated (no action)`;
     riEl.style.color = hum > 0 ? "#10b981" : "#94a3b8";
   }
@@ -86,7 +112,6 @@ function renderSyncTelemetry() {
 
 function renderPopup() {
   renderSyncTelemetry();
-
   const counts = loadedData?.counts || {};
   document.getElementById("c-apply").textContent = counts.apply_yourself ?? "-";
   document.getElementById("c-queue").textContent = counts.auto_queue ?? "-";
@@ -111,7 +136,7 @@ function renderPopup() {
   if (!jobs.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = "No jobs synced in this stage yet — click Sync.";
+    empty.textContent = "No jobs synced in this stage yet — click Sync with CareerOS.";
     listEl.appendChild(empty);
     return;
   }
@@ -134,10 +159,6 @@ function renderPopup() {
     if (job.is_mnc) parts.push("MNC");
     const delivLabel = formatDeliveryLabel(job.delivery_status);
     if (delivLabel) parts.push(delivLabel);
-    else if (job.outreach_status && job.outreach_status !== "NONE") parts.push(`✉️ ${job.outreach_status}`);
-    if (job.recruiter_category) {
-      parts.push(job.recruiter_is_human ? `💬 ${job.recruiter_category}` : `🤖 ${job.recruiter_category}`);
-    }
     metaDiv.textContent = parts.join(" · ");
 
     a.appendChild(titleDiv);
@@ -146,14 +167,182 @@ function renderPopup() {
   }
 }
 
+async function sendToActiveTab(message) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id) return null;
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tab.id, message, (resp) => {
+      if (chrome.runtime.lastError) return resolve(null);
+      resolve(resp || null);
+    });
+  });
+}
+
+function renderReviewQuestions() {
+  const panel = document.getElementById("review-panel");
+  const isOpen = panel.style.display === "block";
+  if (isOpen) {
+    panel.style.display = "none";
+    return;
+  }
+  panel.style.display = "block";
+  panel.textContent = "";
+
+  const items = (currentReport?.fields || []).filter((f) =>
+    ["NEEDS_REVIEW", "UNKNOWN_FIELD", "DROPDOWN_FAILED", "UPLOAD_FAILED", "VALIDATION_ERROR"].includes(f.status)
+  );
+  if (!items.length) {
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.textContent = currentReport
+      ? "All detected fields are verified!"
+      : "Click Analyse Application first to inspect unresolved fields.";
+    panel.appendChild(d);
+    return;
+  }
+
+  for (const item of items) {
+    const wrap = document.createElement("div");
+    wrap.className = "rev-item";
+
+    const head = document.createElement("div");
+    head.style.cssText = "font-weight:600;color:#fde68a;margin-bottom:2px;";
+    head.textContent = `[${item.status}] ${item.label}`;
+    wrap.appendChild(head);
+
+    const sub = document.createElement("div");
+    sub.style.cssText = "font-size:9.5px;color:#94a3b8;";
+    sub.textContent = `${item.category} · ${item.detail || ""}`;
+    wrap.appendChild(sub);
+
+    const isRestricted = item.category === "E_LEGAL_DECLARATIONS" || item.category === "F_SENSITIVE_DISCLOSURES";
+    let inputEl;
+    if (Array.isArray(item.options) && item.options.length) {
+      inputEl = document.createElement("select");
+      const blankOpt = document.createElement("option");
+      blankOpt.value = "";
+      blankOpt.textContent = item.category === "F_SENSITIVE_DISCLOSURES" ? "-- Leave Optional / Choose --" : "-- Select option --";
+      inputEl.appendChild(blankOpt);
+      for (const opt of item.options) {
+        const o = document.createElement("option");
+        o.value = opt;
+        o.textContent = opt;
+        inputEl.appendChild(o);
+      }
+    } else {
+      inputEl = document.createElement("input");
+      inputEl.placeholder = "Type verified answer...";
+    }
+    wrap.appendChild(inputEl);
+
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;";
+    const chkLbl = document.createElement("label");
+    chkLbl.style.cssText = "font-size:9.5px;color:#cbd5e1;display:flex;align-items:center;gap:4px;";
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.style.width = "auto";
+    chk.checked = !isRestricted;
+    chkLbl.appendChild(chk);
+    chkLbl.appendChild(
+      document.createTextNode(
+        isRestricted
+          ? item.category === "E_LEGAL_DECLARATIONS"
+            ? "Company-only confirmation"
+            : "Consent & save choice"
+          : "Remember answer"
+      )
+    );
+    row.appendChild(chkLbl);
+
+    const applyBtn = document.createElement("button");
+    applyBtn.className = "mini-btn";
+    applyBtn.textContent = "Apply";
+    applyBtn.addEventListener("click", async () => {
+      const val = (inputEl.value || "").trim();
+      if (!val) return;
+      applyBtn.disabled = true;
+      const res = await sendToActiveTab({
+        type: "APPLY_REVIEW_ANSWER",
+        payload: {
+          label: item.label,
+          canonicalField: item.canonicalField,
+          category: item.category,
+          value: val,
+          saveForReuse: chk.checked,
+          scopeCompanyOnly: item.category === "E_LEGAL_DECLARATIONS",
+        },
+      });
+      applyBtn.disabled = false;
+      if (res?.report) {
+        renderReportUI(res.report);
+        setOpStatus(`Applied "${item.label}"${chk.checked ? " & saved to Answer Memory" : ""}.`);
+        wrap.remove();
+      }
+    });
+    row.appendChild(applyBtn);
+    wrap.appendChild(row);
+    panel.appendChild(wrap);
+  }
+}
+
+function toggleProfilePanel() {
+  const panel = document.getElementById("profile-panel");
+  if (panel.style.display === "block") {
+    panel.style.display = "none";
+    return;
+  }
+  panel.style.display = "block";
+  const p = currentProfile || loadedData?.candidate_profile || {};
+  const per = p.personal || {};
+  const edu = p.education || {};
+  const lnk = p.links || {};
+  panel.innerHTML = "";
+  const lines = [
+    ["Candidate", `${per.full_name || "Ayush Saraswat"} (${per.city || "Kanpur"}, ${per.state || "UP"}, ${per.country || "India"})`],
+    ["Email / Phone", `${per.email || "ayushsaraswat861@gmail.com"} · ${per.phone || "+919555171241"}`],
+    ["Education", `${edu.degree || "B.Tech"} · ${edu.specialisation || "CSE (AI)"} · ${edu.college || "PSIT"}, ${edu.university || "AKTU"} (${edu.expected_graduation || "2028"})`],
+    ["Skills", (p.skills?.all || ["Java", "Python", "Spring Boot", "PostgreSQL"]).slice(0, 12).join(", ")],
+    ["LinkedIn", lnk.linkedin || "https://www.linkedin.com/in/ayush-saraswat/"],
+    ["GitHub", lnk.github || "https://github.com/ayush5002466"],
+    ["Portfolio", lnk.portfolio || "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"],
+    ["Resume", `${p.resume?.filename || "Ayush_Saraswat_resume.pdf"} (Approved PDF)`],
+  ];
+  for (const [k, v] of lines) {
+    const row = document.createElement("div");
+    row.style.marginBottom = "4px";
+    row.innerHTML = `<span style="color:#38bdf8;font-weight:600;"></span>: <span style="color:#e2e8f0;"></span>`;
+    row.children[0].textContent = k;
+    row.children[1].textContent = v;
+    panel.appendChild(row);
+  }
+}
+
+function copyTextWithBtn(text, btn) {
+  if (!text) return;
+  navigator.clipboard.writeText(text).then(() => {
+    const old = btn.textContent;
+    btn.textContent = "Copied!";
+    setTimeout(() => { btn.textContent = old; }, 1100);
+  });
+}
+
 function loadData(force = false) {
   chrome.runtime.sendMessage({ type: "GET_JOB_DATA", force }, (resp) => {
     if (resp?.ok) {
       loadedData = resp.data;
       loadedSyncState = resp.syncState || loadedSyncState;
+      if (loadedData?.candidate_profile) currentProfile = loadedData.candidate_profile;
       renderPopup();
     }
   });
+}
+
+async function initActiveTabContext() {
+  const resp = await sendToActiveTab({ type: "GET_CURRENT_FORM_REPORT" });
+  if (resp?.profile) currentProfile = resp.profile;
+  if (resp?.report) renderReportUI(resp.report);
+  else setOpStatus("Open a job application tab and click Analyse Application or Fill Form.");
 }
 
 for (const btn of document.querySelectorAll(".tab")) {
@@ -165,7 +354,10 @@ for (const btn of document.querySelectorAll(".tab")) {
   });
 }
 
-document.getElementById("refresh-btn").addEventListener("click", () => loadData(true));
+document.getElementById("refresh-btn").addEventListener("click", () => {
+  setOpStatus("Syncing with CareerOS backend...");
+  loadData(true);
+});
 document.getElementById("flush-btn").addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "FLUSH_SYNC_QUEUE" }, (resp) => {
     if (resp?.data) loadedData = resp.data;
@@ -173,34 +365,72 @@ document.getElementById("flush-btn").addEventListener("click", () => {
     renderPopup();
   });
 });
-document.getElementById("open-dash-btn").addEventListener("click", () => {
-  chrome.tabs.create({ url: DASHBOARD_URL });
-});
-document.getElementById("fill-tab-btn").addEventListener("click", async () => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.id) {
-    chrome.tabs.sendMessage(tab.id, { type: "TRIGGER_FILL_FROM_POPUP" }, () => window.close());
-  }
+document.getElementById("open-dash-btn").addEventListener("click", () => chrome.tabs.create({ url: DASHBOARD_URL }));
+document.getElementById("open-profile-btn").addEventListener("click", toggleProfilePanel);
+document.getElementById("review-btn").addEventListener("click", renderReviewQuestions);
+
+document.getElementById("analyse-btn").addEventListener("click", async () => {
+  setOpStatus("Analysing active application form...");
+  const resp = await sendToActiveTab({ type: "TRIGGER_ANALYSE_FROM_POPUP" });
+  if (resp?.report) renderReportUI(resp.report);
+  else setOpStatus("Could not access form on active tab (reload page if newly installed).");
 });
 
-chrome.storage.local.get(["githubToken"], (res) => {
+document.getElementById("fill-tab-btn").addEventListener("click", async () => {
+  setOpStatus("Filling fields, selecting dropdowns & attaching resume PDF...");
+  const resp = await sendToActiveTab({ type: "TRIGGER_FILL_FROM_POPUP" });
+  if (resp?.report) renderReportUI(resp.report);
+  else setOpStatus("No editable application form responded on this tab.");
+});
+
+document.getElementById("gen-answers-btn").addEventListener("click", async () => {
+  setOpStatus("Generating truthful contextual answers for open questions...");
+  const resp = await sendToActiveTab({ type: "TRIGGER_AI_FROM_POPUP" });
+  if (resp?.report) renderReportUI(resp.report);
+  else setOpStatus("Could not run contextual generator on this tab.");
+});
+
+document.getElementById("verify-btn").addEventListener("click", async () => {
+  setOpStatus("Verifying all visible fields & validation rules...");
+  const resp = await sendToActiveTab({ type: "TRIGGER_VERIFY_FROM_POPUP" });
+  if (resp?.report) renderReportUI(resp.report);
+  else setOpStatus("Verification failed — reload tab.");
+});
+
+document.getElementById("cp-email").addEventListener("click", (e) => copyTextWithBtn(currentProfile?.personal?.email || "ayushsaraswat861@gmail.com", e.target));
+document.getElementById("cp-phone").addEventListener("click", (e) => copyTextWithBtn(currentProfile?.personal?.phone || "+919555171241", e.target));
+document.getElementById("cp-linkedin").addEventListener("click", (e) => copyTextWithBtn(currentProfile?.links?.linkedin || "https://www.linkedin.com/in/ayush-saraswat/", e.target));
+document.getElementById("cp-github").addEventListener("click", (e) => copyTextWithBtn(currentProfile?.links?.github || "https://github.com/ayush5002466", e.target));
+document.getElementById("cp-portfolio").addEventListener("click", (e) => copyTextWithBtn(currentProfile?.links?.portfolio || "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/", e.target));
+document.getElementById("cp-cover").addEventListener("click", (e) => copyTextWithBtn(currentProfile?.resume?.default_cover_letter || "", e.target));
+
+chrome.storage.local.get(["githubToken", "groqApiKey"], (res) => {
   const inp = document.getElementById("sync-token");
+  const gInp = document.getElementById("groq-key");
   const msg = document.getElementById("sync-token-msg");
-  if (res?.githubToken) {
-    inp.value = res.githubToken;
-    msg.textContent = "Sync token saved on this browser.";
-  } else {
-    msg.textContent = "Optional: save your GitHub PAT here on both Laptop & Phone to sync Submitted marks live.";
-  }
+  if (res?.githubToken) inp.value = res.githubToken;
+  if (res?.groqApiKey) gInp.value = res.groqApiKey;
+  msg.textContent = res?.githubToken
+    ? "GitHub PAT saved on this browser."
+    : "Optional: add GitHub PAT for 2-way cross-device sync & optional Groq key for contextual answers.";
 });
 
 document.getElementById("save-token-btn").addEventListener("click", () => {
   const token = (document.getElementById("sync-token").value || "").trim();
   const msg = document.getElementById("sync-token-msg");
   chrome.storage.local.set({ githubToken: token }, () => {
-    msg.textContent = token ? "Saved! Syncing status updates to GitHub." : "Token cleared.";
+    msg.textContent = token ? "GitHub PAT saved! Syncing queue..." : "GitHub token cleared.";
     chrome.runtime.sendMessage({ type: "FLUSH_SYNC_QUEUE" }, () => loadData(true));
   });
 });
 
+document.getElementById("save-groq-btn").addEventListener("click", () => {
+  const key = (document.getElementById("groq-key").value || "").trim();
+  const msg = document.getElementById("sync-token-msg");
+  chrome.storage.local.set({ groqApiKey: key }, () => {
+    msg.textContent = key ? "Groq AI key saved locally (never uploaded to GitHub)." : "Groq AI key cleared.";
+  });
+});
+
 loadData(false);
+initActiveTabContext();

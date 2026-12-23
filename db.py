@@ -269,6 +269,20 @@ CREATE TABLE IF NOT EXISTS psu_opportunities (
     eligibility_note TEXT,
     status TEXT DEFAULT 'ACTIVE'
 );
+
+CREATE TABLE IF NOT EXISTS answer_memory (
+    answer_key TEXT PRIMARY KEY,
+    normalized_question TEXT NOT NULL,
+    canonical_field TEXT,
+    answer_value TEXT NOT NULL,
+    category TEXT DEFAULT 'UNKNOWN',
+    scope TEXT DEFAULT 'universal',
+    company TEXT DEFAULT '',
+    ats_platform TEXT DEFAULT '',
+    confirmed INTEGER DEFAULT 1,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_answer_mem_field ON answer_memory(canonical_field);
 """
 
 def get_db():
@@ -345,8 +359,11 @@ def get_db():
         con.execute("ALTER TABLE applications ADD COLUMN employment_type TEXT")
     if "source_job_id" not in app_cols:
         con.execute("ALTER TABLE applications ADD COLUMN source_job_id TEXT")
+    if "form_report" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN form_report TEXT")
     con.execute("CREATE INDEX IF NOT EXISTS idx_apps_priority ON applications(company_priority, status)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_apps_canonical ON applications(canonical_key)")
+    con.commit()
     return con
 
 

@@ -1,0 +1,169 @@
+{
+  "schema_version": 2,
+  "updated_at": "2026-12-23T20:45:00Z",
+  "personal": {
+    "first_name": "Ayush",
+    "last_name": "Saraswat",
+    "full_name": "Ayush Saraswat",
+    "preferred_name": "Ayush",
+    "email": "ayushsaraswat861@gmail.com",
+    "phone": "+919555171241",
+    "phone_local": "9555171241",
+    "country_code": "+91",
+    "country": "India",
+    "nationality": "Indian",
+    "city": "Kanpur",
+    "state": "Uttar Pradesh",
+    "location": "Kanpur, Uttar Pradesh, India",
+    "address": "Kanpur, Uttar Pradesh, India",
+    "postal_code": ""
+  },
+  "education": {
+    "degree": "Bachelor of Technology (B.Tech)",
+    "degree_short": "B.Tech",
+    "specialisation": "Computer Science Engineering with Artificial Intelligence",
+    "major": "Computer Science & Engineering (AI)",
+    "college": "PSIT",
+    "school_full": "Pranveer Singh Institute of Technology (PSIT), AKTU",
+    "university": "AKTU",
+    "start_year": "2024",
+    "expected_graduation": "2028",
+    "expected_graduation_month": "May",
+    "expected_graduation_date": "2028-05",
+    "current_status": "Undergraduate student",
+    "experience_level": "Fresher",
+    "years_of_experience": "0",
+    "currently_enrolled": true,
+    "current_employer": "PSIT, AKTU (Undergraduate Student)",
+    "current_title": "B.Tech CSE (AI) Student / Backend Developer"
+  },
+  "skills": {
+    "all": [
+      "Java",
+      "Java 21",
+      "Python",
+      "SQL",
+      "Spring Boot",
+      "Spring Data JPA",
+      "PostgreSQL",
+      "PostgreSQL 17",
+      "MySQL",
+      "SQLite",
+      "REST APIs",
+      "HTML",
+      "CSS",
+      "JavaScript",
+      "Git",
+      "GitHub",
+      "Docker",
+      "Docker Compose",
+      "JUnit",
+      "Swagger / OpenAPI",
+      "GitHub Actions",
+      "Maven",
+      "Playwright",
+      "BeautifulSoup",
+      "LLM Integration (Groq, Llama 3)",
+      "Prompt Engineering",
+      "Linux Command Line",
+      "JSON",
+      "Object-Oriented Programming"
+    ],
+    "programming_languages": [
+      "Java",
+      "Python",
+      "SQL",
+      "JavaScript",
+      "HTML",
+      "CSS"
+    ],
+    "frameworks": [
+      "Spring Boot",
+      "Spring Data JPA",
+      "REST APIs",
+      "JUnit",
+      "Swagger / OpenAPI"
+    ],
+    "databases": [
+      "PostgreSQL",
+      "MySQL",
+      "SQLite"
+    ],
+    "tools": [
+      "Git",
+      "GitHub",
+      "Docker",
+      "Docker Compose",
+      "GitHub Actions",
+      "Maven",
+      "Playwright",
+      "BeautifulSoup",
+      "VS Code",
+      "Linux"
+    ]
+  },
+  "projects": [
+    {
+      "name": "Task Manager REST API",
+      "url": "https://github.com/ayush5002466/task-manager",
+      "stack": "Java 21, Spring Boot, Spring Data JPA, PostgreSQL 17, Docker Compose, Swagger/OpenAPI, JUnit",
+      "summary": "Built a Spring Boot CRUD REST API with five endpoints persisted to PostgreSQL via Spring Data JPA, centralized request validation and global exception handling, two-service Docker Compose setup, Swagger/OpenAPI documentation, and six JUnit tests."
+    },
+    {
+      "name": "Autonomous AI Job Application Agent",
+      "url": "https://github.com/ayush5002466/job-agent",
+      "stack": "Python, SQLite, Groq (Llama 3), GitHub Actions, BeautifulSoup, Playwright",
+      "summary": "Architected a 24/7 serverless job discovery, LLM scoring, form automation, IMAP OTP extraction, and outreach pipeline deployed on GitHub Actions with SQLite persistence."
+    }
+  ],
+  "achievements": [
+    "EY National Case Challenge – Round 2 (2024, 1,000+ competing teams)",
+    "EY Techathon – Round 1 (2024)",
+    "IIT BHU CaseX Competition (2024)",
+    "IIT ISM Forecasting Competition (2024)"
+  ],
+  "certifications": [
+    "Blockchain Basics – Cyfrin Updraft (2026)",
+    "Database Structures and Management with MySQL – Meta (Coursera, Sep 2026, Grade 85%)",
+    "MySQL for Data Analytics and Business Intelligence – Meta"
+  ],
+  "links": {
+    "linkedin": "https://www.linkedin.com/in/ayush-saraswat/",
+    "github": "https://github.com/ayush5002466",
+    "portfolio": "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"
+  },
+  "preferences": {
+    "authorized_to_work_india": true,
+    "requires_sponsorship_outside_india": true,
+    "willing_to_relocate": true,
+    "remote_work_preference": "Open to Onsite, Hybrid, and Remote",
+    "preferred_locations": [
+      "Kanpur",
+      "Bengaluru",
+      "Noida",
+      "Gurugram",
+      "Hyderabad",
+      "Pune",
+      "Remote"
+    ],
+    "availability": "Immediate",
+    "start_date": "Immediate / Summer Internship",
+    "salary_expectations": "Negotiable / Standard Intern Stipend",
+    "how_did_you_hear": "Company Careers Website"
+  },
+  "resume": {
+    "filename": "Ayush_Saraswat_resume.pdf",
+    "mime_type": "application/pdf",
+    "accepted_formats": ["pdf"],
+    "sha256": "0c97a8666db579b309f7a8f939cac064d54acb08100af7d61f2e9ac5b1f9f922",
+    "approved": true,
+    "default_cover_letter": "I am Ayush Saraswat, a third-year B.Tech Computer Science Engineering (AI) student at PSIT, AKTU (graduating May 2028) in Kanpur, Uttar Pradesh, India. I build backend services with Java, Spring Boot, Spring Data JPA, PostgreSQL, REST APIs, Docker, JUnit, and Swagger/OpenAPI, alongside Python automation and LLM workflows — including my Task Manager REST API and Autonomous AI Job Application Agent. I would welcome the opportunity to contribute to your engineering team."
+  },
+  "voluntary_disclosures": {
+    "gender": null,
+    "disability": null,
+    "race_ethnicity": null,
+    "veteran": null
+  },
+  "legal_declarations": {}
+}

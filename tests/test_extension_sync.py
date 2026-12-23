@@ -320,7 +320,7 @@ class ExtensionGlobalSyncTests(unittest.TestCase):
 
     def test_5_extension_files_security_permissions_and_contracts(self):
         manifest = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "1.1.0")
+        self.assertEqual(manifest["version"], "2.0.0")
         self.assertEqual(manifest["permissions"], ["storage"])
         self.assertNotIn("tabs", manifest["permissions"])
 
@@ -338,14 +338,19 @@ class ExtensionGlobalSyncTests(unittest.TestCase):
             self.assertIn(status, pop_js)
             self.assertIn(status, cnt_js)
 
-        for required_tok in ("pendingOverrides", "pendingContacts", "FLUSH_SYNC_QUEUE", "QUEUE_OUTREACH_CONTACT", "checkOutreachDuplicate", "mergeOverrides"):
+        for required_tok in ("pendingOverrides", "pendingContacts", "pendingAnswerMemory", "FLUSH_SYNC_QUEUE", "QUEUE_OUTREACH_CONTACT", "checkOutreachDuplicate", "mergeOverrides", "GENERATE_AI_ANSWER", "SAVE_FORM_REPORT"):
             self.assertIn(required_tok, bg_js)
         self.assertIn("Accepted by Gmail", pop_js)
         self.assertIn("Accepted by Gmail", cnt_js)
         self.assertTrue((ROOT / "job-agent-extension.zip").is_file())
         with zipfile.ZipFile(ROOT / "job-agent-extension.zip", "r") as zf:
             names = set(zf.namelist())
-            for f in ("manifest.json", "background.js", "popup.html", "popup.js", "content.js", "Ayush_Saraswat_resume.pdf"):
+            for f in (
+                "manifest.json", "background.js", "popup.html", "popup.js", "content.js",
+                "profile_manager.js", "answer_memory.js", "form_detector.js", "semantic_field_mapper.js",
+                "question_intelligence.js", "dropdown_engine.js", "resume_uploader.js",
+                "form_validator.js", "form_filler.js", "candidate_profile.json", "Ayush_Saraswat_resume.pdf",
+            ):
                 self.assertIn(f, names)
 
 

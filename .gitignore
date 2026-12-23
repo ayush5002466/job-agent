@@ -5,6 +5,7 @@ __pycache__/
 screenshots/
 data/*.db
 *.zip
+!job-agent-extension.zip
 *.pdf
 !Ayush_Saraswat_resume.pdf
 !extension/Ayush_Saraswat_resume.pdf

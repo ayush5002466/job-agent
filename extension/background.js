@@ -2,10 +2,14 @@ const RAW_BASE = "https://raw.githubusercontent.com/ayush5002466/job-agent/main"
 const EXTENSION_JOBS_URL = `${RAW_BASE}/data/extension_jobs.json`;
 const REMOTE_OVERRIDES_URL = `${RAW_BASE}/data/manual_overrides.json`;
 const REMOTE_CONTACTS_URL = `${RAW_BASE}/data/manual_cold_contacts.json`;
+const REMOTE_ANSWERS_URL = `${RAW_BASE}/data/answer_memory.json`;
 const GITHUB_OVERRIDES_API =
   "https://api.github.com/repos/ayush5002466/job-agent/contents/data/manual_overrides.json";
 const GITHUB_CONTACTS_API =
   "https://api.github.com/repos/ayush5002466/job-agent/contents/data/manual_cold_contacts.json";
+const GITHUB_ANSWERS_API =
+  "https://api.github.com/repos/ayush5002466/job-agent/contents/data/answer_memory.json";
+const GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions";
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const DELIVERY_STATUSES = [
@@ -63,6 +67,7 @@ function normalizeOverrideEntry(rawVal) {
       note: String(rawVal.note || "").trim(),
       source: String(rawVal.source || "extension").trim(),
       unsupported_fields: Array.isArray(rawVal.unsupported_fields) ? rawVal.unsupported_fields : [],
+      form_report: rawVal.form_report && typeof rawVal.form_report === "object" ? rawVal.form_report : null,
     };
   }
   return null;
@@ -355,10 +360,61 @@ async function pushContactsListToGitHub(pendingContacts, token) {
   return { synced: false, error: "Conflict retrying GitHub contacts sync" };
 }
 
+async function pushAnswerMemoryToGitHub(pendingAnswers, token) {
+  if (!token || !pendingAnswers || !Object.keys(pendingAnswers).length) {
+    return { synced: true, flushed: 0 };
+  }
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "Content-Type": "application/json",
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let sha = null;
+    let remoteMap = {};
+    const getResp = await fetch(`${GITHUB_ANSWERS_API}?ref=main&t=${Date.now()}`, { headers, cache: "no-store" });
+    if (getResp.ok) {
+      const info = await getResp.json();
+      sha = info.sha || null;
+      if (info.content) {
+        try {
+          const arr = JSON.parse(base64ToUtf8(info.content));
+          if (Array.isArray(arr)) {
+            for (const item of arr) {
+              if (item?.answer_key) remoteMap[item.answer_key] = item;
+            }
+          }
+        } catch (_) {}
+      }
+    } else if (getResp.status !== 404) {
+      return { synced: false, error: `GitHub Answers GET ${getResp.status}` };
+    }
+
+    const merged = { ...remoteMap, ...pendingAnswers };
+    const nextList = Object.values(merged);
+    const payload = {
+      message: `chore: sync ${Object.keys(pendingAnswers).length} verified application answer(s) [skip ci]`,
+      content: utf8ToBase64(JSON.stringify(nextList, null, 2)),
+      branch: "main",
+    };
+    if (sha) payload.sha = sha;
+
+    const putResp = await fetch(GITHUB_ANSWERS_API, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (putResp.ok) return { synced: true, flushed: Object.keys(pendingAnswers).length };
+    if (putResp.status !== 409) return { synced: false, error: `GitHub Answers PUT ${putResp.status}` };
+  }
+  return { synced: false, error: "Conflict retrying GitHub answers sync" };
+}
+
 async function flushPendingQueue(tokenOverride = "") {
   const stored = await chrome.storage.local.get([
     "pendingOverrides",
     "pendingContacts",
+    "pendingAnswerMemory",
     "githubToken",
     "syncState",
     "jobAgentData",
@@ -366,7 +422,8 @@ async function flushPendingQueue(tokenOverride = "") {
   const token = String(tokenOverride || stored.githubToken || "").trim();
   const pendingOverrides = { ...(stored.pendingOverrides || {}) };
   const pendingContacts = Array.isArray(stored.pendingContacts) ? [...stored.pendingContacts] : [];
-  const totalPending = Object.keys(pendingOverrides).length + pendingContacts.length;
+  const pendingAnswers = { ...(stored.pendingAnswerMemory || {}) };
+  const totalPending = Object.keys(pendingOverrides).length + pendingContacts.length + Object.keys(pendingAnswers).length;
   const prevState = stored.syncState || {};
 
   if (!totalPending) {
@@ -392,6 +449,7 @@ async function flushPendingQueue(tokenOverride = "") {
   let lastError = "";
   let nextPendingOv = pendingOverrides;
   let nextPendingCt = pendingContacts;
+  let nextPendingAns = pendingAnswers;
 
   if (Object.keys(pendingOverrides).length) {
     try {
@@ -421,7 +479,21 @@ async function flushPendingQueue(tokenOverride = "") {
     }
   }
 
-  const remaining = Object.keys(nextPendingOv).length + nextPendingCt.length;
+  if (Object.keys(pendingAnswers).length) {
+    try {
+      const anRes = await pushAnswerMemoryToGitHub(pendingAnswers, token);
+      if (anRes.synced) {
+        flushed += anRes.flushed || Object.keys(pendingAnswers).length;
+        nextPendingAns = {};
+      } else {
+        lastError = lastError || anRes.error || "Failed to sync answer memory";
+      }
+    } catch (err) {
+      lastError = lastError || `Offline / network error: ${String(err).slice(0, 120)}`;
+    }
+  }
+
+  const remaining = Object.keys(nextPendingOv).length + nextPendingCt.length + Object.keys(nextPendingAns).length;
   const nowIso = new Date().toISOString();
   const syncState = buildSyncState(stored.jobAgentData, {
     ...prevState,
@@ -435,6 +507,7 @@ async function flushPendingQueue(tokenOverride = "") {
   await chrome.storage.local.set({
     pendingOverrides: nextPendingOv,
     pendingContacts: nextPendingCt,
+    pendingAnswerMemory: nextPendingAns,
     syncState,
   });
   return { ok: remaining === 0, flushed, error: lastError, syncState };
@@ -547,6 +620,7 @@ async function setJobStatus(jobId, status, extra = {}) {
     source: "extension",
     note: String(extra.note || "").slice(0, 220),
     unsupported_fields: Array.isArray(extra.unsupported_fields) ? extra.unsupported_fields.slice(0, 10) : [],
+    form_report: extra.form_report && typeof extra.form_report === "object" ? extra.form_report : undefined,
   };
 
   const localOv = mergeOverrides(stored.localOverrides || {}, { [jobId]: entry });
@@ -687,7 +761,50 @@ async function queueOutreachContact(payload) {
   };
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+async function generateAiAnswerWithGroq(payload) {
+  const { groqApiKey } = await chrome.storage.local.get(["groqApiKey"]);
+  const key = String(groqApiKey || "").trim();
+  if (!key) return { ok: false, reason: "no_groq_key" };
+
+  const prompt = [
+    "Answer this job application question concisely and truthfully in first-person English (under 90 words).",
+    "RULES: Only use facts from CANDIDATE_SUMMARY. Never invent past jobs, years of experience, or GPA.",
+    "CANDIDATE_SUMMARY: " + JSON.stringify(payload.profileSummary || {}),
+    `COMPANY: ${payload.company || "Company"}`,
+    `ROLE: ${payload.jobTitle || "Engineering Role"}`,
+    `JOB_DESCRIPTION_EXCERPT: ${String(payload.jobDescription || "").slice(0, 900)}`,
+    `QUESTION: ${payload.question || ""}`,
+    payload.options?.length ? `AVAILABLE_OPTIONS: ${JSON.stringify(payload.options)}` : "",
+    "Return JSON: {\"answer\": \"your truthful answer\"}",
+  ].filter(Boolean).join("\n");
+
+  for (const model of ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]) {
+    try {
+      const resp = await fetch(GROQ_CHAT_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: prompt }],
+          response_format: { type: "json_object" },
+          temperature: 0.2,
+          max_tokens: 220,
+        }),
+      });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const raw = data?.choices?.[0]?.message?.content || "";
+      const parsed = JSON.parse(raw);
+      if (parsed?.answer) return { ok: true, answer: String(parsed.answer).trim(), source: `groq:${model}` };
+    } catch (_) {}
+  }
+  return { ok: false, reason: "groq_failed" };
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "GET_JOB_DATA") {
     fetchExtensionJobs(Boolean(msg.force))
       .then((res) => sendResponse({ ok: true, data: res.data, syncState: res.syncState }))
@@ -702,7 +819,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg?.type === "SET_JOB_STATUS") {
-    setJobStatus(msg.jobId, msg.status, { note: msg.note, unsupported_fields: msg.unsupported_fields })
+    setJobStatus(msg.jobId, msg.status, {
+      note: msg.note,
+      unsupported_fields: msg.unsupported_fields,
+      form_report: msg.form_report,
+    })
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
@@ -724,6 +845,43 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg?.type === "QUEUE_OUTREACH_CONTACT") {
     queueOutreachContact(msg.contact)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg?.type === "SAVE_ANSWER_MEMORY") {
+    (async () => {
+      const rec = msg.record;
+      if (!rec?.answer_key) return sendResponse({ ok: false, error: "Invalid record" });
+      const st = await chrome.storage.local.get(["pendingAnswerMemory", "githubToken"]);
+      const nextPend = { ...(st.pendingAnswerMemory || {}), [rec.answer_key]: rec };
+      await chrome.storage.local.set({ pendingAnswerMemory: nextPend });
+      if ((st.githubToken || "").trim()) {
+        await flushPendingQueue(st.githubToken);
+      }
+      sendResponse({ ok: true });
+    })().catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg?.type === "SAVE_FORM_REPORT") {
+    (async () => {
+      const tabKey = String(sender?.tab?.id || "last");
+      const report = msg.report;
+      await chrome.storage.local.set({ lastFormReport: report, [`formReport_${tabKey}`]: report });
+      sendResponse({ ok: true });
+    })().catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg?.type === "GET_LAST_FORM_REPORT") {
+    (async () => {
+      const tabKey = String(msg.tabId || "last");
+      const st = await chrome.storage.local.get([`formReport_${tabKey}`, "lastFormReport"]);
+      sendResponse({ ok: true, report: st[`formReport_${tabKey}`] || st.lastFormReport || null });
+    })().catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg?.type === "GENERATE_AI_ANSWER") {
+    generateAiAnswerWithGroq(msg.payload || {})
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;

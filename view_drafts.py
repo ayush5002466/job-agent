@@ -1282,6 +1282,41 @@ try:
             st.write(f"- Manual Job Overrides cached: `{ov_cnt}`")
             st.write(f"- Manual Referral Contacts cached: `{mc_cnt}`")
 
+            with st.expander("🧠 Candidate Profile & Extension Answer Memory", expanded=False):
+                from job_utils import load_candidate_profile
+                cprof = load_candidate_profile()
+                st.caption(
+                    f"Central profile: `candidate_profile.json` · Education: `{cprof.get('education', {}).get('school_full', 'PSIT, AKTU')}` · "
+                    f"Resume: `{cprof.get('resume', {}).get('filename', 'Ayush_Saraswat_resume.pdf')}`"
+                )
+                try:
+                    am_rows = con.execute(
+                        "SELECT answer_key, normalized_question, canonical_field, answer_value, category, scope, company, updated_at FROM answer_memory ORDER BY updated_at DESC LIMIT 40"
+                    ).fetchall()
+                except Exception:
+                    am_rows = []
+                if am_rows:
+                    for am in am_rows[:15]:
+                        st.caption(f"• `{am['canonical_field'] or am['category']}` ({am['scope']}) — **Q:** {am['normalized_question'][:60]} → **A:** {am['answer_value'][:80]}")
+                else:
+                    st.caption("No custom extension answers saved yet — answers confirmed in the extension will sync here.")
+                with st.form("add_reusable_answer_form"):
+                    q_in = st.text_input("Question wording / prompt", placeholder="Are you currently enrolled in university?")
+                    cf_in = st.text_input("Canonical field (optional)", placeholder="currently_enrolled")
+                    a_in = st.text_input("Verified truthful answer", placeholder="Yes")
+                    if st.form_submit_button("Save Reusable Verified Answer") and q_in.strip() and a_in.strip():
+                        nq = re.sub(r"\s+", " ", q_in.strip().lower())[:260]
+                        akey = f"dash:{abs(hash(nq)) % 10**9}"
+                        con.execute(
+                            """INSERT OR REPLACE INTO answer_memory
+                               (answer_key, normalized_question, canonical_field, answer_value, category, scope, confirmed, updated_at)
+                               VALUES (?, ?, ?, ?, 'D_PREFERENCES', 'universal', 1, CURRENT_TIMESTAMP)""",
+                            (akey, nq, cf_in.strip() or "unknown", a_in.strip()),
+                        )
+                        con.commit()
+                        st.success("Saved verified reusable answer to database (will export to extension on next sync).")
+                        st.rerun()
+
         with t2:
             st.subheader("🪪 Quick-Copy Profile")
             links = profile.get("links") or {}
