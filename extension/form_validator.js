@@ -136,14 +136,29 @@
     const actionable = validatedFields.filter((f) => f.status !== FIELD_STATUS.NOT_APPLICABLE);
     const filledCount = actionable.filter((f) => f.status === FIELD_STATUS.FILLED_SUCCESSFULLY).length;
     const alreadyFilledCount = actionable.filter((f) => f.status === FIELD_STATUS.ALREADY_FILLED).length;
+    const optionalUnanswered = actionable.filter(
+      (f) =>
+        !f.required &&
+        (f.category === "F_SENSITIVE_DISCLOSURES" ||
+          (f.status === FIELD_STATUS.NEEDS_REVIEW || f.status === FIELD_STATUS.UNKNOWN_FIELD))
+    );
+    const optionalUnansweredCount = optionalUnanswered.length;
     const needsReviewCount = actionable.filter((f) => f.status === FIELD_STATUS.NEEDS_REVIEW).length;
     const unknownCount = actionable.filter((f) => f.status === FIELD_STATUS.UNKNOWN_FIELD).length;
     const dropdownFailedCount = actionable.filter((f) => f.status === FIELD_STATUS.DROPDOWN_FAILED).length;
     const uploadFailedCount = actionable.filter((f) => f.status === FIELD_STATUS.UPLOAD_FAILED).length;
     const validationErrorCount = actionable.filter((f) => f.status === FIELD_STATUS.VALIDATION_ERROR).length;
     const unresolvedRequired = actionable.filter(
-      (f) => f.required && ![FIELD_STATUS.FILLED_SUCCESSFULLY, FIELD_STATUS.ALREADY_FILLED].includes(f.status)
+      (f) =>
+        f.required &&
+        f.category !== "F_SENSITIVE_DISCLOSURES" &&
+        ![FIELD_STATUS.FILLED_SUCCESSFULLY, FIELD_STATUS.ALREADY_FILLED].includes(f.status)
     );
+    const manualReviewCount = actionable.filter(
+      (f) =>
+        (f.category === "E_LEGAL_DECLARATIONS" || f.required) &&
+        f.status === FIELD_STATUS.NEEDS_REVIEW
+    ).length;
 
     const totalDetected = actionable.length;
     const completedTotal = filledCount + alreadyFilledCount;
@@ -154,15 +169,13 @@
     if (resumeFields.length) {
       resumeStatus = resumeFields.some((f) => f.status === FIELD_STATUS.UPLOAD_FAILED)
         ? "UPLOAD_FAILED"
-        : "VERIFIED_ATTACHED";
+        : "Uploaded";
     }
 
     const validationStatus =
       unresolvedRequired.length > 0 || dropdownFailedCount > 0 || uploadFailedCount > 0 || validationErrorCount > 0
-        ? "INCOMPLETE_ACTION_REQUIRED"
-        : needsReviewCount + unknownCount > 0
-        ? "NEEDS_USER_REVIEW"
-        : "COMPLETE_READY_FOR_REVIEW";
+        ? "ACTION_REQUIRED"
+        : "READY FOR REVIEW";
 
     return {
       platform: pageMeta.platform || analysis.platform || "Unknown",
@@ -173,6 +186,8 @@
       totalDetected,
       filledCount,
       alreadyFilledCount,
+      optionalUnansweredCount,
+      manualReviewCount,
       needsReviewCount,
       unknownCount,
       dropdownFailedCount,

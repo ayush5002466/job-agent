@@ -126,18 +126,27 @@
     if (!Array.isArray(options) || !options.length || !rawAnswer) return null;
     const candidates = buildSynonymCandidates(canonicalField, rawAnswer, questionText);
     const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9+]+/g, " ").trim();
+    const isFalsePositiveOpt = (optNorm) => {
+      if (canonicalField === "country" || canonicalField === "country_code") {
+        if (/\b(british indian ocean|indiana|indonesia)\b/.test(optNorm)) return true;
+        if (canonicalField === "country_code" && /\+91\d/.test(optNorm)) return true;
+      }
+      return false;
+    };
 
     // 1. Exact case-insensitive match
     for (const c of candidates) {
       const nc = norm(c);
-      const exact = options.find((opt) => norm(opt) === nc);
+      const exact = options.find((opt) => !isFalsePositiveOpt(norm(opt)) && norm(opt) === nc);
       if (exact) return exact;
     }
     // 2. Prefix / startsWith match
     for (const c of candidates) {
       const nc = norm(c);
       if (nc.length < 2) continue;
-      const pref = options.find((opt) => norm(opt).startsWith(nc) || nc.startsWith(norm(opt)) && norm(opt).length >= 2);
+      const pref = options.find(
+        (opt) => !isFalsePositiveOpt(norm(opt)) && (norm(opt).startsWith(nc) || (nc.startsWith(norm(opt)) && norm(opt).length >= 2))
+      );
       if (pref) return pref;
     }
     // 3. Substring / word boundary match
@@ -146,6 +155,7 @@
       if (nc.length < 2) continue;
       const sub = options.find((opt) => {
         const no = norm(opt);
+        if (isFalsePositiveOpt(no)) return false;
         return no.includes(nc) || (no.length >= 4 && nc.includes(no));
       });
       if (sub) return sub;
@@ -179,6 +189,12 @@
       "div[role='option']",
       "li[role='option']",
       "[role='listbox'] li",
+      "[data-radix-popper-content-wrapper] [role='option']",
+      "[data-radix-collection-item][role='option']",
+      "[role='menuitemradio']",
+      "[id^='headlessui-listbox-options'] [role='option']",
+      "[id^='headlessui-combobox-options'] [role='option']",
+      "[data-headlessui-state] [role='option']",
       "[data-automation-id='promptOption']",
       "[id*='react-select'][id*='option']",
       "[class*='select__option' i]",

@@ -26,27 +26,32 @@
       degree_short: "B.Tech",
       specialisation: "Computer Science Engineering with Artificial Intelligence",
       major: "Computer Science & Engineering (AI)",
+      branch: "Computer Science and Engineering",
       college: "PSIT",
       school_full: "Pranveer Singh Institute of Technology (PSIT), AKTU",
       university: "AKTU",
       start_year: "2024",
+      current_academic_year: "3rd Year",
       expected_graduation: "2028",
       expected_graduation_month: "May",
       expected_graduation_date: "2028-05",
+      cgpa_or_percentage: "",
       current_status: "Undergraduate student",
       experience_level: "Fresher",
       years_of_experience: "0",
       currently_enrolled: true,
       current_employer: "PSIT, AKTU (Undergraduate Student)",
       current_title: "B.Tech CSE (AI) Student / Backend Developer",
+      previous_employment_history:
+        "Fresher — currently a 3rd-year B.Tech CSE (AI) student with no prior full-time employment (academic & personal engineering projects only).",
     },
     skills: {
       all: [
-        "Java", "Python", "Spring Boot", "Spring Data JPA", "PostgreSQL",
-        "REST APIs", "HTML", "CSS", "JavaScript", "Git", "GitHub",
-        "Docker", "JUnit", "Swagger / OpenAPI",
+        "Java", "Spring Boot", "Python", "JavaScript", "HTML", "CSS", "React",
+        "PostgreSQL", "REST APIs", "Git", "Docker", "Machine Learning", "Artificial Intelligence",
+        "Spring Data JPA", "JUnit", "Swagger / OpenAPI",
       ],
-      programming_languages: ["Java", "Python", "SQL", "JavaScript", "HTML", "CSS"],
+      programming_languages: ["Java", "Python", "JavaScript", "SQL", "HTML", "CSS"],
     },
     projects: [
       {
@@ -75,11 +80,13 @@
       portfolio: "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/",
     },
     preferences: {
+      preferred_employment_type: "Internship / Graduate Entry-Level",
       authorized_to_work_india: true,
       requires_sponsorship_outside_india: true,
       willing_to_relocate: true,
       remote_work_preference: "Open to Onsite, Hybrid, and Remote",
       preferred_locations: ["Kanpur", "Bengaluru", "Noida", "Gurugram", "Hyderabad", "Pune", "Remote"],
+      notice_period: "Immediate",
       availability: "Immediate",
       start_date: "Immediate / Summer Internship",
       salary_expectations: "Negotiable / Standard Intern Stipend",
@@ -91,10 +98,10 @@
       approved: true,
       default_cover_letter:
         "I am Ayush Saraswat, a third-year B.Tech Computer Science Engineering (AI) student at PSIT, AKTU (graduating May 2028) in Kanpur, Uttar Pradesh, India. " +
-        "I build backend services using Java, Spring Boot, Spring Data JPA, PostgreSQL, REST APIs, Docker, JUnit, and Swagger/OpenAPI alongside Python automation. " +
+        "I build backend services using Java, Spring Boot, Python, JavaScript, HTML, CSS, PostgreSQL, REST APIs, Git, and Docker alongside Machine Learning / AI coursework. " +
         "I would welcome the opportunity to contribute to your engineering team.",
     },
-    voluntary_disclosures: { gender: null, disability: null, race_ethnicity: null, veteran: null },
+    voluntary_disclosures: { gender: null, disability: null, race_ethnicity: null, veteran: null, accommodation: null },
     legal_declarations: {},
   };
 
@@ -216,13 +223,18 @@
       case "university": return edu.school_full || edu.university || "";
       case "college": return edu.college || edu.school_full || "";
       case "degree": return edu.degree || "";
-      case "major": return edu.major || edu.specialisation || "";
+      case "branch": return edu.branch || edu.major || "";
+      case "major": return edu.major || edu.branch || edu.specialisation || "";
       case "specialisation": return edu.specialisation || "";
+      case "current_academic_year": return edu.current_academic_year || "3rd Year";
+      case "gpa_or_grades": return edu.cgpa_or_percentage || "";
       case "start_year": return edu.start_year || "";
       case "graduation_date":
       case "graduation_month":
         return `${edu.expected_graduation_month || "May"} ${edu.expected_graduation || "2028"}`;
       case "graduation_year": return edu.expected_graduation || "2028";
+      case "notice_period": return pref.notice_period || pref.availability || "Immediate";
+      case "preferred_employment_type": return pref.preferred_employment_type || "Internship";
       case "start_date":
       case "availability": return pref.availability || "Immediate";
       case "current_status": return edu.current_status || "Undergraduate student";
@@ -231,15 +243,15 @@
       case "current_employer": return edu.current_employer || "";
       case "current_title": return edu.current_title || "";
       case "technical_skills": return formatSkillsSummary(p);
-      case "programming_languages": return (p.skills?.programming_languages || ["Java", "Python", "SQL", "JavaScript", "HTML", "CSS"]).join(", ");
+      case "programming_languages": return (p.skills?.programming_languages || ["Java", "Python", "JavaScript", "SQL", "HTML", "CSS"]).join(", ");
       case "projects": return formatProjectsSummary(p);
       case "certifications": return formatCertificationsSummary(p);
       case "internship_experience":
       case "work_experience":
       case "employment_history":
         return (
-          "Currently a third-year B.Tech CSE (AI) undergraduate fresher (PSIT, AKTU, graduating May 2028) seeking my first industry internship. " +
-          "Verified academic/personal backend projects: " + formatProjectsSummary(p)
+          (edu.previous_employment_history || "Currently a third-year B.Tech CSE (AI) undergraduate fresher seeking my first industry internship.") +
+          " Verified projects: " + formatProjectsSummary(p)
         );
       case "salary_expectations": return pref.salary_expectations || "Negotiable / Standard Intern Stipend";
       case "remote_preference": return pref.remote_work_preference || "Open to Onsite, Hybrid, and Remote";

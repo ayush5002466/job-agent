@@ -50,23 +50,28 @@
     const supportsPdf = acceptedFormats.includes("pdf");
     const supportsTxt = acceptedFormats.includes("txt");
 
-    if (supportsPdf) {
-      let blob = null;
-      if (typeof chrome !== "undefined" && chrome.storage?.local) {
-        try {
-          const st = await chrome.storage.local.get(["customApprovedResumeBase64", "customApprovedResumeName"]);
-          if (st.customApprovedResumeBase64) {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      try {
+        const st = await chrome.storage.local.get(["customApprovedResumeBase64", "customApprovedResumeName", "customApprovedResumeMime"]);
+        if (st.customApprovedResumeBase64 && st.customApprovedResumeName) {
+          const ext = st.customApprovedResumeName.split(".").pop().toLowerCase();
+          if (acceptedFormats.includes(ext)) {
             const bin = atob(st.customApprovedResumeBase64);
             const bytes = new Uint8Array(bin.length);
             for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-            blob = new Blob([bytes], { type: "application/pdf" });
+            const mime = st.customApprovedResumeMime || (ext === "pdf" ? "application/pdf" : ext === "docx" ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : "application/msword");
+            const blob = new Blob([bytes], { type: mime });
             return {
-              file: new File([blob], st.customApprovedResumeName || "Ayush_Saraswat_resume.pdf", { type: "application/pdf" }),
-              format: "pdf",
+              file: new File([blob], st.customApprovedResumeName, { type: mime }),
+              format: ext,
             };
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
+    }
+
+    if (supportsPdf) {
+      let blob = null;
       if (typeof chrome !== "undefined" && chrome.runtime?.getURL) {
         try {
           const resp = await fetch(chrome.runtime.getURL("Ayush_Saraswat_resume.pdf"));

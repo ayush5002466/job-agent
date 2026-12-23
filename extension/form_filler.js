@@ -2,6 +2,25 @@
   "use strict";
   const NS = (globalThis.CareerOS = globalThis.CareerOS || {});
 
+  let isExtensionWriting = false;
+  const manuallyEditedElements = new WeakSet();
+
+  function attachManualEditProtector(el) {
+    if (!el || el.dataset?.careerosManualGuard === "1") return;
+    try { el.dataset.careerosManualGuard = "1"; } catch (_) { return; }
+    const markManual = (ev) => {
+      if (isExtensionWriting) return;
+      if (ev && ev.isTrusted === false) return;
+      manuallyEditedElements.add(el);
+    };
+    el.addEventListener("input", markManual, true);
+    el.addEventListener("change", markManual, true);
+  }
+
+  function markManualEditForTest(el) {
+    if (el) manuallyEditedElements.add(el);
+  }
+
   function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
   }
@@ -44,6 +63,17 @@
     const el = ctx.element;
     const FS = NS.FormValidator.FIELD_STATUS;
     const de = NS.DropdownEngine;
+    attachManualEditProtector(el);
+
+    if (manuallyEditedElements.has(el)) {
+      return {
+        element: el,
+        mapped,
+        category: plan.category,
+        status: FS.ALREADY_FILLED,
+        detail: "Preserved user manual edit",
+      };
+    }
 
     if (mapped.canonicalField === "search_ignore" || el.disabled || el.readOnly) {
       return { element: el, mapped, category: plan.category, status: FS.NOT_APPLICABLE, detail: "Ignored / read-only" };
@@ -136,6 +166,7 @@
     const profile = await NS.ProfileManager.loadProfile();
     const jobMeta = {
       ...(NS.FormDetector.detectCompanyAndTitle(matchedJob) || {}),
+      location: matchedJob?.location || NS.FormDetector.detectJobLocation?.() || "",
       cover_letter: matchedJob?.cover_letter || "",
       description: matchedJob?.description || "",
     };
@@ -147,50 +178,62 @@
     const executePass = async () => {
       const analysis = NS.FormDetector.analysePage(matchedJob);
       const handledRadios = new Set();
+      isExtensionWriting = true;
 
-      for (const ctx of analysis.contexts) {
-        const el = ctx.element;
-        if (seenElements.has(el)) continue;
-        if (el.type === "radio") {
-          const rKey = el.name || ctx.questionLabel || "radio";
-          if (handledRadios.has(rKey)) continue;
-          handledRadios.add(rKey);
+      try {
+        for (const ctx of analysis.contexts) {
+          const el = ctx.element;
+          attachManualEditProtector(el);
+          if (seenElements.has(el)) continue;
+          if (el.type === "radio") {
+            const rKey = el.name || ctx.questionLabel || "radio";
+            if (handledRadios.has(rKey)) continue;
+            handledRadios.add(rKey);
+          }
+          seenElements.add(el);
+
+          const mapped = NS.SemanticFieldMapper.classifyField(ctx);
+          const plan = await NS.QuestionIntelligence.resolveQuestionPlan(ctx, mapped, profile, jobMeta, allowAi);
+
+          if (dryRunAnalyseOnly) {
+            records.push({
+              element: el,
+              mapped,
+              category: plan.category,
+              status: plan.autoFillAllowed ? FS_READY_CHECK() : FS_UNKNOWN_OR_REVIEW(plan),
+              detail: plan.reason || (plan.answer ? `Will fill with verified profile (${plan.source || "profile"})` : "Ready to fill"),
+            });
+            continue;
+          }
+
+          const outcome = await fillSingleControl(ctx, mapped, plan, profile, jobMeta);
+          if (outcome.resumeOutcome) resumeOutcome = outcome.resumeOutcome;
+          records.push(outcome);
+
+          if (NS.AnswerMemory && typeof onCorrection === "function") {
+            NS.AnswerMemory.attachCorrectionWatcher(
+              el,
+              {
+                questionLabel: ctx.questionLabel,
+                canonicalField: mapped.canonicalField,
+                questionCategory: plan.category,
+              },
+              onCorrection
+            );
+          }
         }
-        seenElements.add(el);
-
-        const mapped = NS.SemanticFieldMapper.classifyField(ctx);
-        const plan = await NS.QuestionIntelligence.resolveQuestionPlan(ctx, mapped, profile, jobMeta, allowAi);
-
-        if (dryRunAnalyseOnly) {
-          records.push({
-            element: el,
-            mapped,
-            category: plan.category,
-            status: plan.autoFillAllowed ? NS.FormValidator.FIELD_STATUS.NEEDS_REVIEW : NS.FormValidator.FIELD_STATUS.UNKNOWN_FIELD,
-            detail: plan.reason || "Ready to fill",
-          });
-          continue;
-        }
-
-        const outcome = await fillSingleControl(ctx, mapped, plan, profile, jobMeta);
-        if (outcome.resumeOutcome) resumeOutcome = outcome.resumeOutcome;
-        records.push(outcome);
-
-        // Watch for manual edits/corrections to teach Answer Memory (with explicit user confirmation)
-        if (NS.AnswerMemory && typeof onCorrection === "function") {
-          NS.AnswerMemory.attachCorrectionWatcher(
-            el,
-            {
-              questionLabel: ctx.questionLabel,
-              canonicalField: mapped.canonicalField,
-              questionCategory: plan.category,
-            },
-            onCorrection
-          );
-        }
+      } finally {
+        isExtensionWriting = false;
       }
       return analysis;
     };
+
+    function FS_READY_CHECK() {
+      return NS.FormValidator.FIELD_STATUS.NEEDS_REVIEW;
+    }
+    function FS_UNKNOWN_OR_REVIEW(plan) {
+      return plan.category === "G_UNKNOWN" ? NS.FormValidator.FIELD_STATUS.UNKNOWN_FIELD : NS.FormValidator.FIELD_STATUS.NEEDS_REVIEW;
+    }
 
     const pass1 = await executePass();
     if (!dryRunAnalyseOnly) {
@@ -210,6 +253,7 @@
   NS.FormFiller = {
     runFormAutomation,
     fillSingleControl,
+    markManualEditForTest,
   };
 
   if (typeof module !== "undefined" && module.exports) {

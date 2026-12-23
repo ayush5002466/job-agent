@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CareerOS Job Assistant",
-  "version": "2.0.0",
-  "description": "CareerOS V2 universal job application autofill assistant: semantic field & dropdown engine, verified resume uploader, honest form validation, answer memory, and conflict-safe GitHub sync.",
+  "version": "3.0.0",
+  "description": "CareerOS V3 universal intelligent job application autofill assistant: semantic question intelligence, Radix/Headless/React/Workday dropdowns, optional/legal guards, answer memory, and conflict-safe GitHub sync.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

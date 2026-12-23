@@ -177,6 +177,7 @@ MNC_MASTER_CATALOG: tuple[dict, ...] = (
     _entry("Twilio", "F. Global Internet & Consumer Technology", "P1", True, "twilio.com", "https://www.twilio.com/en-us/company/jobs", ("twilio",)),
     _entry("Grab", "F. Global Internet & Consumer Technology", "P1", True, "grab.com", "https://www.grab.careers/en/", ("grab",)),
     _entry("Sea Group", "F. Global Internet & Consumer Technology", "P1", True, "sea.com", "https://career.sea.com/", ("sea group",)),
+    _entry("OpenAI", "F. Global Internet & Consumer Technology", "P1", True, "openai.com", "https://openai.com/careers/", ("openai",)),
 
     # ================= G. Cybersecurity & Infrastructure =================
     _entry("Palo Alto Networks", "G. Cybersecurity & Infrastructure", "P1", True, "paloaltonetworks.com", "https://jobs.paloaltonetworks.com/", ("palo alto networks",)),

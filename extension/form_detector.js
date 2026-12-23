@@ -41,6 +41,57 @@
     "robinhood.com",
     "coinbase.com",
     "figma.com",
+    "netflix.",
+    "adobe.",
+    "nvidia.",
+    "amd.com",
+    "qualcomm.",
+    "arm.com",
+    "sap.com",
+    "servicenow.",
+    "paypal.",
+    "visa.com",
+    "mastercard.",
+    "jpmorgan",
+    "goldmansachs.",
+    "bloomberg.",
+    "uber.com",
+    "airbnb.",
+    "spotify.",
+    "dell.com",
+    "jobs.hp.com",
+    "samsung.",
+    "siemens.",
+    "bosch.",
+    "accenture.",
+    "deloitte.",
+    "ey.com",
+    "pwc.",
+    "kpmg.",
+    "tcs.com",
+    "infosys.",
+    "wipro.",
+    "hcltech.",
+    "capgemini.",
+    "cognizant.",
+    "zoho.",
+    "freshworks.",
+    "razorpay.",
+    "phonepe.",
+    "flipkart",
+    "meesho.",
+    "swiggy.",
+    "zomato.",
+    "groww.",
+    "cred.club",
+    "browserstack.",
+    "postman.",
+    "mongodb.",
+    "snowflake.",
+    "openai.",
+    "gitlab.",
+    "github.careers",
+    "cloudflare.",
     "canonical.com",
     "careerhound.io",
   ];
@@ -357,12 +408,46 @@
     return { platform, company, jobTitle, controls, contexts };
   }
 
+  function detectJobLocation(doc = document) {
+    const el = doc.querySelector?.("[class*='location' i], [data-automation-id='locations'], [data-testid*='location' i]");
+    return cleanText(el?.innerText || "");
+  }
+
+  function observeDynamicFormChanges(onChanged, doc = document) {
+    if (typeof MutationObserver === "undefined" || !doc?.body) return null;
+    let timer = null;
+    let lastCount = collectFormControls(doc).length;
+    const obs = new MutationObserver((mutations) => {
+      const relevant = mutations.some(
+        (m) => m.type === "childList" && (m.addedNodes?.length > 0 || m.removedNodes?.length > 0)
+      );
+      if (!relevant) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const curCount = collectFormControls(doc).length;
+        if (curCount !== lastCount) {
+          const prev = lastCount;
+          lastCount = curCount;
+          if (typeof onChanged === "function") onChanged({ prevCount: prev, currentCount: curCount });
+        }
+      }, 650);
+    });
+    try {
+      obs.observe(doc.body, { childList: true, subtree: true });
+      return obs;
+    } catch (_) {
+      return null;
+    }
+  }
+
   NS.FormDetector = {
     querySelectorAllDeep,
     isInExtensionHost,
     isVisible,
     detectPlatform,
     detectCompanyAndTitle,
+    detectJobLocation,
+    observeDynamicFormChanges,
     isJobOrFormPage,
     collectFormControls,
     extractFieldContext,

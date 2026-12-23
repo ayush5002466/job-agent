@@ -93,7 +93,7 @@
     const progEl = shadow.getElementById("ja-progress");
     if (progEl && report) {
       const done = Number(report.filledCount || 0) + Number(report.alreadyFilledCount || 0);
-      progEl.textContent = `${report.platform} · ${done}/${report.totalDetected} filled (${report.completionPercent}%) · Resume: ${report.resumeStatus}`;
+      progEl.textContent = `${report.platform} · ${done}/${report.totalDetected} filled · Opt:${report.optionalUnansweredCount || 0} · Rev:${report.manualReviewCount || 0} · ReqLeft:${report.unresolvedRequiredCount || 0} · Resume:${report.resumeStatus}`;
     }
   }
 
@@ -151,11 +151,14 @@
       const done = report.filledCount + report.alreadyFilledCount;
       const summaryParts = dryRunAnalyseOnly
         ? [`Analysed ${report.totalDetected} fields on ${report.platform}`]
-        : [`${done}/${report.totalDetected} filled (${report.completionPercent}%)`];
-      if (!dryRunAnalyseOnly && report.resumeStatus === "VERIFIED_ATTACHED") summaryParts.push("Resume verified");
+        : [`Filled ${done}/${report.totalDetected} · ${report.validationStatus}`];
+      if (!dryRunAnalyseOnly && (report.resumeStatus === "Uploaded" || report.resumeStatus === "VERIFIED_ATTACHED")) {
+        summaryParts.push("Resume: Uploaded");
+      }
       if (report.uploadFailedCount > 0 || report.resumeStatus === "UPLOAD_FAILED") summaryParts.push("⚠️ Resume upload failed");
-      if (report.dropdownFailedCount > 0) summaryParts.push(`⚠️ ${report.dropdownFailedCount} dropdown(s) need selection`);
-      if (report.needsReviewCount + report.unknownCount > 0) summaryParts.push(`${report.needsReviewCount + report.unknownCount} need review`);
+      if (report.dropdownFailedCount > 0) summaryParts.push(`⚠️ ${report.dropdownFailedCount} dropdown(s) failed`);
+      if (report.unresolvedRequiredCount > 0) summaryParts.push(`Required left: ${report.unresolvedRequiredCount}`);
+      else if (report.optionalUnansweredCount > 0) summaryParts.push(`Optional: ${report.optionalUnansweredCount}`);
       if (hasCaptcha) summaryParts.push("🛑 CAPTCHA present");
 
       updateDrawerStatus(summaryParts.join(" · ") + ".", report);
@@ -521,6 +524,13 @@
       renderWidget(false);
     });
     setTimeout(() => renderWidget(false), 1200);
+    if (window === window.top && NS.FormDetector?.observeDynamicFormChanges) {
+      NS.FormDetector.observeDynamicFormChanges(({ currentCount }) => {
+        if (shadow && hostEl) {
+          updateDrawerStatus(`Dynamic step / ${currentCount} fields detected — click Fill Form & Attach Resume (manual edits preserved).`);
+        }
+      });
+    }
   }
 
   init();

@@ -1,6 +1,6 @@
 {
-  "schema_version": 2,
-  "updated_at": "2026-12-23T20:45:00Z",
+  "schema_version": 3,
+  "updated_at": "2026-12-23T21:10:00Z",
   "personal": {
     "first_name": "Ayush",
     "last_name": "Saraswat",
@@ -21,65 +21,67 @@
   "education": {
     "degree": "Bachelor of Technology (B.Tech)",
     "degree_short": "B.Tech",
+    "branch": "Computer Science and Engineering",
     "specialisation": "Computer Science Engineering with Artificial Intelligence",
     "major": "Computer Science & Engineering (AI)",
     "college": "PSIT",
     "school_full": "Pranveer Singh Institute of Technology (PSIT), AKTU",
     "university": "AKTU",
     "start_year": "2024",
+    "current_academic_year": "3rd Year",
     "expected_graduation": "2028",
     "expected_graduation_month": "May",
     "expected_graduation_date": "2028-05",
+    "cgpa_or_percentage": "",
     "current_status": "Undergraduate student",
     "experience_level": "Fresher",
     "years_of_experience": "0",
     "currently_enrolled": true,
     "current_employer": "PSIT, AKTU (Undergraduate Student)",
-    "current_title": "B.Tech CSE (AI) Student / Backend Developer"
+    "current_title": "B.Tech CSE (AI) Student / Backend Developer",
+    "previous_employment_history": "Fresher — currently a 3rd-year B.Tech CSE (AI) student with no prior full-time employment (hands-on backend and AI engineering projects only)."
   },
   "skills": {
     "all": [
       "Java",
-      "Java 21",
-      "Python",
-      "SQL",
       "Spring Boot",
-      "Spring Data JPA",
-      "PostgreSQL",
-      "PostgreSQL 17",
-      "MySQL",
-      "SQLite",
-      "REST APIs",
+      "Python",
+      "JavaScript",
       "HTML",
       "CSS",
-      "JavaScript",
+      "React",
+      "PostgreSQL",
+      "REST APIs",
       "Git",
-      "GitHub",
       "Docker",
-      "Docker Compose",
+      "Machine Learning",
+      "Artificial Intelligence",
+      "Spring Data JPA",
+      "SQL",
+      "SQLite",
+      "MySQL",
       "JUnit",
       "Swagger / OpenAPI",
+      "Docker Compose",
+      "GitHub",
       "GitHub Actions",
       "Maven",
       "Playwright",
       "BeautifulSoup",
-      "LLM Integration (Groq, Llama 3)",
-      "Prompt Engineering",
-      "Linux Command Line",
-      "JSON",
-      "Object-Oriented Programming"
+      "LLM Integration (Groq, Llama 3)"
     ],
     "programming_languages": [
       "Java",
       "Python",
-      "SQL",
       "JavaScript",
+      "SQL",
       "HTML",
       "CSS"
     ],
     "frameworks": [
       "Spring Boot",
       "Spring Data JPA",
+      "React",
       "REST APIs",
       "JUnit",
       "Swagger / OpenAPI"
@@ -112,7 +114,7 @@
     {
       "name": "Autonomous AI Job Application Agent",
       "url": "https://github.com/ayush5002466/job-agent",
-      "stack": "Python, SQLite, Groq (Llama 3), GitHub Actions, BeautifulSoup, Playwright",
+      "stack": "Python, SQLite, Groq (LLM), GitHub Actions, BeautifulSoup, Playwright",
       "summary": "Architected a 24/7 serverless job discovery, LLM scoring, form automation, IMAP OTP extraction, and outreach pipeline deployed on GitHub Actions with SQLite persistence."
     }
   ],
@@ -133,6 +135,7 @@
     "portfolio": "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"
   },
   "preferences": {
+    "preferred_employment_type": "Internship / Graduate Entry-Level",
     "authorized_to_work_india": true,
     "requires_sponsorship_outside_india": true,
     "willing_to_relocate": true,
@@ -146,6 +149,7 @@
       "Pune",
       "Remote"
     ],
+    "notice_period": "Immediate",
     "availability": "Immediate",
     "start_date": "Immediate / Summer Internship",
     "salary_expectations": "Negotiable / Standard Intern Stipend",
@@ -154,16 +158,17 @@
   "resume": {
     "filename": "Ayush_Saraswat_resume.pdf",
     "mime_type": "application/pdf",
-    "accepted_formats": ["pdf"],
+    "accepted_formats": ["pdf", "doc", "docx", "txt"],
     "sha256": "0c97a8666db579b309f7a8f939cac064d54acb08100af7d61f2e9ac5b1f9f922",
     "approved": true,
-    "default_cover_letter": "I am Ayush Saraswat, a third-year B.Tech Computer Science Engineering (AI) student at PSIT, AKTU (graduating May 2028) in Kanpur, Uttar Pradesh, India. I build backend services with Java, Spring Boot, Spring Data JPA, PostgreSQL, REST APIs, Docker, JUnit, and Swagger/OpenAPI, alongside Python automation and LLM workflows — including my Task Manager REST API and Autonomous AI Job Application Agent. I would welcome the opportunity to contribute to your engineering team."
+    "default_cover_letter": "I am Ayush Saraswat, a third-year B.Tech Computer Science Engineering (AI) student at PSIT, AKTU (graduating May 2028) in Kanpur, Uttar Pradesh, India. I build backend and full-stack software with Java, Spring Boot, Python, JavaScript, HTML, CSS, PostgreSQL, REST APIs, Git, and Docker, including a Dockerized Task Manager REST API with JUnit tests and an Autonomous AI Job Application Agent. I would welcome the opportunity to contribute to your engineering team."
   },
   "voluntary_disclosures": {
     "gender": null,
     "disability": null,
     "race_ethnicity": null,
-    "veteran": null
+    "veteran": null,
+    "accommodation": null
   },
   "legal_declarations": {}
 }

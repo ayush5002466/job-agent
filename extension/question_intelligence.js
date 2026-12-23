@@ -14,6 +14,7 @@
 
   const LEGAL_FIELDS = new Set([
     "competing_interests",
+    "non_compete_agreement",
     "employee_relationship",
     "government_official",
     "family_government_official",
@@ -25,12 +26,14 @@
     "captcha",
   ]);
 
-  const SENSITIVE_FIELDS = new Set(["gender", "disability", "race_ethnicity", "veteran"]);
+  const SENSITIVE_FIELDS = new Set(["gender", "disability", "race_ethnicity", "veteran", "accommodation_request"]);
 
   const PREFERENCE_FIELDS = new Set([
     "relocation",
     "remote_preference",
     "location_preference",
+    "preferred_employment_type",
+    "notice_period",
     "salary_expectations",
     "start_date",
     "availability",
@@ -40,6 +43,7 @@
     "sponsorship",
     "currently_enrolled",
     "previous_employee",
+    "location_city_check",
   ]);
 
   const RESUME_DERIVED_FIELDS = new Set([
@@ -112,7 +116,7 @@
         `I use Linux daily for Java, Spring Boot, PostgreSQL, Docker, Python, and Git workflows, and publish my repositories at ${profile?.links?.github || "https://github.com/ayush5002466"}.`
       );
     }
-    if (/why.*(role|company|paypal|interested|want to work|join|good fit)|motivation|cover letter|about yourself|additional information/.test(q)) {
+    if (/why.*(role|company|paypal|interested|want to work|join|good fit|hire)|why should we hire|motivation|cover letter|about yourself|additional information/.test(q)) {
       if (jobMeta.cover_letter && !/why/i.test(q.slice(0, 12))) return jobMeta.cover_letter;
       return (
         `I am ${per.full_name || "Ayush Saraswat"}, a B.Tech CSE (AI) undergraduate at ${edu.college || "PSIT"}, ${edu.university || "AKTU"} (graduating ${edu.expected_graduation || "2028"}) in ${per.city || "Kanpur"}, ${per.country || "India"}. ` +
@@ -184,9 +188,10 @@
       };
     }
 
-    // 2. Check sensitive voluntary disclosures (NEVER infer; only use explicit user-consented disclosure)
+    // 2. Check sensitive voluntary disclosures & accommodations (NEVER infer; only use explicit user-consented choice)
     if (category === CATEGORY.SENSITIVE_DISCLOSURES) {
-      const consented = profile?.voluntary_disclosures?.[canonical];
+      const lookupKey = canonical === "accommodation_request" ? "accommodation" : canonical;
+      const consented = profile?.voluntary_disclosures?.[lookupKey] || profile?.voluntary_disclosures?.[canonical];
       if (consented) {
         return {
           category,
@@ -205,7 +210,7 @@
         requiresConfirmation: true,
         allowLeaveBlank: true,
         answer: null,
-        reason: `Optional disclosure (${canonical.replace(/_/g, " ")}) — leave blank or explicitly choose an answer`,
+        reason: `Optional voluntary disclosure (${canonical.replace(/_/g, " ")}) — left blank unless configured`,
       };
     }
 
@@ -246,10 +251,31 @@
       return { category: CATEGORY.KNOWN_FACTUAL, canonicalField: canonical, autoFillAllowed: true, requiresConfirmation: false, answer: val, source: "profile" };
     }
 
-    // Work authorisation & sponsorship derived truthfully from Indian citizenship + India vs Non-India question context
+    // Logical mapping for "Are you currently based in <City>?" (GitLab, etc.)
+    if (canonical === "location_city_check") {
+      const q = (fieldCtx.questionLabel || "").toLowerCase();
+      const myCity = (profile?.personal?.city || "Kanpur").toLowerCase();
+      const myCountry = (profile?.personal?.country || "India").toLowerCase();
+      const m = q.match(/(?:based|located|living|residing)\s+in\s+([a-z][a-z\s.-]{1,28})/i);
+      if (m) {
+        const targetLoc = m[1].replace(/[?.,!*]+$/, "").trim();
+        const isMatch = targetLoc.includes(myCity) || targetLoc === myCountry;
+        return {
+          category: CATEGORY.PREFERENCES,
+          canonicalField: canonical,
+          autoFillAllowed: true,
+          requiresConfirmation: false,
+          answer: isMatch ? "Yes" : "No",
+          source: "verified_city_comparison",
+        };
+      }
+    }
+
+    // Work authorisation & sponsorship derived truthfully from Indian citizenship + question/job location
     if (canonical === "work_authorisation") {
       const q = (fieldCtx.questionLabel || "").toLowerCase();
-      const mentionsIndia = /\bindia\b/.test(q);
+      const jLoc = String(jobMeta.location || "").toLowerCase();
+      const mentionsIndia = /\bindia\b/.test(q) || (!/\b(united states|\bus\b|\bu\.s\b|united kingdom|\buk\b|europe|\beu\b|canada|australia|singapore)\b/.test(q) && /\bindia\b/.test(jLoc));
       const mentionsForeign = /\b(united states|\bus\b|\bu\.s\b|united kingdom|\buk\b|europe|\beu\b|canada|australia|singapore)\b/.test(q);
       if (mentionsIndia) {
         return { category: CATEGORY.PREFERENCES, canonicalField: canonical, autoFillAllowed: true, requiresConfirmation: false, answer: "Yes", source: "verified_citizenship_india" };
@@ -268,8 +294,13 @@
     }
     if (canonical === "sponsorship") {
       const q = (fieldCtx.questionLabel || "").toLowerCase();
-      if (/\bindia\b/.test(q)) {
+      const jLoc = String(jobMeta.location || "").toLowerCase();
+      const foreignCountry = /\b(united states|\bus\b|\bu\.s\b|united kingdom|\buk\b|europe|\beu\b|canada|australia|singapore|international|abroad)\b/.test(q);
+      if (/\bindia\b/.test(q) || (!foreignCountry && /\bindia\b/.test(jLoc))) {
         return { category: CATEGORY.PREFERENCES, canonicalField: canonical, autoFillAllowed: true, requiresConfirmation: false, answer: "No", source: "verified_citizenship_india" };
+      }
+      if (foreignCountry) {
+        return { category: CATEGORY.PREFERENCES, canonicalField: canonical, autoFillAllowed: true, requiresConfirmation: false, answer: "Yes", source: "verified_citizenship_india" };
       }
       return {
         category: CATEGORY.PREFERENCES,
@@ -277,7 +308,7 @@
         autoFillAllowed: false,
         requiresConfirmation: true,
         answer: null,
-        reason: "Visa sponsorship question requires confirmation of target job country",
+        reason: "Visa sponsorship question requires confirmation based on target country",
       };
     }
     if (canonical === "relocation") {

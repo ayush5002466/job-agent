@@ -320,7 +320,7 @@ class ExtensionGlobalSyncTests(unittest.TestCase):
 
     def test_5_extension_files_security_permissions_and_contracts(self):
         manifest = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "2.0.0")
+        self.assertEqual(manifest["version"], "3.0.0")
         self.assertEqual(manifest["permissions"], ["storage"])
         self.assertNotIn("tabs", manifest["permissions"])
 

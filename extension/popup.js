@@ -34,22 +34,28 @@ function formatDeliveryLabel(ds) {
   return map[ds] || "";
 }
 
-function renderReportUI(report) {
+function renderReportUI(report, openReviewOnAnalyse = false) {
   currentReport = report || null;
   document.getElementById("cur-company").textContent = report?.company || "No application form";
   document.getElementById("cur-title").textContent = report?.jobTitle || "Open a job page";
   document.getElementById("cur-platform").textContent = report?.platform || "--";
   if (report) {
     const done = Number(report.filledCount || 0) + Number(report.alreadyFilledCount || 0);
-    const unresolved = Number(report.needsReviewCount || 0) + Number(report.unknownCount || 0) + Number(report.dropdownFailedCount || 0) + Number(report.validationErrorCount || 0);
-    document.getElementById("cur-fields").textContent = `${done}/${report.totalDetected} (${unresolved} review)`;
+    const optCnt = Number(report.optionalUnansweredCount || 0);
+    const revCnt = Number(report.manualReviewCount || report.needsReviewCount || 0);
+    const reqLeft = Number(report.unresolvedRequiredCount || 0);
+    document.getElementById("cur-fields").textContent = `${report.totalDetected || 0} det · ${done} filled`;
+    document.getElementById("cur-opt-rev").textContent = `Opt: ${optCnt} · Rev: ${revCnt} · Unk: ${report.unknownCount || 0}`;
+    document.getElementById("cur-req-status").textContent = `ReqLeft: ${reqLeft} · ${report.validationStatus || "--"}`;
     document.getElementById("cur-resume").textContent = report.resumeStatus || "--";
     document.getElementById("cur-pct").textContent = `${report.completionPercent || 0}%`;
     document.getElementById("prog-fill").style.width = `${Math.min(100, Number(report.completionPercent || 0))}%`;
     setOpStatus(
-      `${report.validationStatus}: ${done}/${report.totalDetected} filled (${report.completionPercent}%), Resume: ${report.resumeStatus}` +
-      (report.dropdownFailedCount ? `, ${report.dropdownFailedCount} dropdown(s) failed` : "")
+      `Status: ${report.validationStatus} · Filled ${done}/${report.totalDetected} · Optional: ${optCnt} · Manual review: ${revCnt} · Req unanswered: ${reqLeft} · Resume: ${report.resumeStatus}`
     );
+    if (openReviewOnAnalyse) {
+      renderReviewQuestions(true);
+    }
   }
 }
 
@@ -178,10 +184,10 @@ async function sendToActiveTab(message) {
   });
 }
 
-function renderReviewQuestions() {
+function renderReviewQuestions(forceOpen = false) {
   const panel = document.getElementById("review-panel");
   const isOpen = panel.style.display === "block";
-  if (isOpen) {
+  if (isOpen && !forceOpen) {
     panel.style.display = "none";
     return;
   }
@@ -296,17 +302,19 @@ function toggleProfilePanel() {
   const p = currentProfile || loadedData?.candidate_profile || {};
   const per = p.personal || {};
   const edu = p.education || {};
+  const pref = p.preferences || {};
   const lnk = p.links || {};
   panel.innerHTML = "";
+
   const lines = [
     ["Candidate", `${per.full_name || "Ayush Saraswat"} (${per.city || "Kanpur"}, ${per.state || "UP"}, ${per.country || "India"})`],
     ["Email / Phone", `${per.email || "ayushsaraswat861@gmail.com"} · ${per.phone || "+919555171241"}`],
-    ["Education", `${edu.degree || "B.Tech"} · ${edu.specialisation || "CSE (AI)"} · ${edu.college || "PSIT"}, ${edu.university || "AKTU"} (${edu.expected_graduation || "2028"})`],
-    ["Skills", (p.skills?.all || ["Java", "Python", "Spring Boot", "PostgreSQL"]).slice(0, 12).join(", ")],
+    ["Education", `${edu.degree || "B.Tech"} · ${edu.branch || "CSE"} (${edu.specialisation || "AI"}) · ${edu.college || "PSIT"}, ${edu.university || "AKTU"} (${edu.expected_graduation || "2028"})`],
+    ["Skills", (p.skills?.all || ["Java", "Spring Boot", "Python", "React", "PostgreSQL", "Docker"]).slice(0, 14).join(", ")],
     ["LinkedIn", lnk.linkedin || "https://www.linkedin.com/in/ayush-saraswat/"],
     ["GitHub", lnk.github || "https://github.com/ayush5002466"],
     ["Portfolio", lnk.portfolio || "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"],
-    ["Resume", `${p.resume?.filename || "Ayush_Saraswat_resume.pdf"} (Approved PDF)`],
+    ["Resume", `${p.resume?.filename || "Ayush_Saraswat_resume.pdf"} (Approved PDF + TXT fallback)`],
   ];
   for (const [k, v] of lines) {
     const row = document.createElement("div");
@@ -316,6 +324,55 @@ function toggleProfilePanel() {
     row.children[1].textContent = v;
     panel.appendChild(row);
   }
+
+  // Editable verified profile fields (Postal Code, CGPA, Notice Period, Optional Voluntary Consent & Custom Resume Upload)
+  const formWrap = document.createElement("div");
+  formWrap.style.cssText = "border-top:1px solid #1e293b;margin-top:6px;padding-top:6px;";
+  formWrap.innerHTML = `
+    <div style="font-weight:600;color:#38bdf8;margin-bottom:4px;">Edit Missing Verified Fields & Consent</div>
+    <input id="pf-postal" placeholder="Postal / PIN Code (optional)" style="width:100%;background:#0b1120;color:#f8fafc;border:1px solid #334155;border-radius:5px;padding:4px 6px;margin-bottom:4px;" />
+    <input id="pf-cgpa" placeholder="Verified CGPA / % (leave blank if unverified)" style="width:100%;background:#0b1120;color:#f8fafc;border:1px solid #334155;border-radius:5px;padding:4px 6px;margin-bottom:4px;" />
+    <input id="pf-notice" placeholder="Notice Period (e.g., Immediate)" style="width:100%;background:#0b1120;color:#f8fafc;border:1px solid #334155;border-radius:5px;padding:4px 6px;margin-bottom:4px;" />
+    <label style="font-size:10px;color:#94a3b8;display:block;margin-bottom:2px;">Optional Approved Resume Override (.pdf / .doc / .docx / .txt):</label>
+    <input id="pf-resume-file" type="file" accept=".pdf,.doc,.docx,.txt" style="width:100%;font-size:10px;color:#cbd5e1;margin-bottom:5px;" />
+    <button class="mini-btn" id="pf-save-btn" style="width:100%;background:#065f46;border-color:#10b981;color:#ecfdf5;">Save Profile Updates</button>
+  `;
+  panel.appendChild(formWrap);
+
+  document.getElementById("pf-postal").value = per.postal_code || "";
+  document.getElementById("pf-cgpa").value = edu.cgpa_or_percentage || "";
+  document.getElementById("pf-notice").value = pref.notice_period || "Immediate";
+
+  document.getElementById("pf-save-btn").addEventListener("click", async () => {
+    const patch = {
+      personal: { postal_code: document.getElementById("pf-postal").value.trim() },
+      education: { cgpa_or_percentage: document.getElementById("pf-cgpa").value.trim() },
+      preferences: { notice_period: document.getElementById("pf-notice").value.trim() || "Immediate" },
+    };
+    const st = await chrome.storage.local.get(["candidateProfilePatch"]);
+    const prev = st.candidateProfilePatch || {};
+    const mergedPatch = {
+      personal: { ...(prev.personal || {}), ...patch.personal },
+      education: { ...(prev.education || {}), ...patch.education },
+      preferences: { ...(prev.preferences || {}), ...patch.preferences },
+    };
+    const toStore = { candidateProfilePatch: mergedPatch };
+
+    const fileInp = document.getElementById("pf-resume-file");
+    if (fileInp?.files?.[0]) {
+      const f = fileInp.files[0];
+      const buf = await f.arrayBuffer();
+      let bin = "";
+      const bytes = new Uint8Array(buf);
+      for (const b of bytes) bin += String.fromCharCode(b);
+      toStore.customApprovedResumeBase64 = btoa(bin);
+      toStore.customApprovedResumeName = f.name;
+      toStore.customApprovedResumeMime = f.type || "";
+    }
+    await chrome.storage.local.set(toStore);
+    setOpStatus("Saved profile updates cleanly to local storage.");
+    panel.style.display = "none";
+  });
 }
 
 function copyTextWithBtn(text, btn) {
@@ -367,12 +424,12 @@ document.getElementById("flush-btn").addEventListener("click", () => {
 });
 document.getElementById("open-dash-btn").addEventListener("click", () => chrome.tabs.create({ url: DASHBOARD_URL }));
 document.getElementById("open-profile-btn").addEventListener("click", toggleProfilePanel);
-document.getElementById("review-btn").addEventListener("click", renderReviewQuestions);
+document.getElementById("review-btn").addEventListener("click", () => renderReviewQuestions(false));
 
 document.getElementById("analyse-btn").addEventListener("click", async () => {
   setOpStatus("Analysing active application form...");
   const resp = await sendToActiveTab({ type: "TRIGGER_ANALYSE_FROM_POPUP" });
-  if (resp?.report) renderReportUI(resp.report);
+  if (resp?.report) renderReportUI(resp.report, true);
   else setOpStatus("Could not access form on active tab (reload page if newly installed).");
 });
 
