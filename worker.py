@@ -808,8 +808,14 @@ if __name__ == "__main__":
 
     def _safe_step(label, fn):
         try:
-            return fn()
+            res = fn()
+            run_con.commit()
+            return res
         except Exception as exc:
+            try:
+                run_con.rollback()
+            except Exception:
+                pass
             msg = f"{label}: {str(exc)[:120]}"
             errors.append(msg)
             print(f"⚠️ {msg}")
@@ -823,6 +829,7 @@ if __name__ == "__main__":
         global replies_learned
         import knowledge
         stats = knowledge.learn_from_gmail_inbox(run_con)
+        run_con.commit()
         replies_learned = int(stats.get("human_replies", 0) + stats.get("interviews", 0) + stats.get("assessments", 0))
         learned = knowledge.sync_knowledge_base(poll_gmail=False)
         print(f"🧠 Synced Knowledge Base ({learned} companies profiled; Gmail replies={replies_learned}).")
@@ -841,6 +848,7 @@ if __name__ == "__main__":
         import notify
         notify.notify_fresh_matches()
         notify.notify_recruiter_responses(run_con)
+        run_con.commit()
 
     _safe_step("notify", _notify_step)
 

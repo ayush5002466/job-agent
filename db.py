@@ -193,8 +193,13 @@ CREATE INDEX IF NOT EXISTS idx_delivery_logs_email ON email_delivery_logs(email)
 
 def get_db():
     DB.parent.mkdir(exist_ok=True)
-    con = sqlite3.connect(DB)
+    con = sqlite3.connect(DB, timeout=30.0)
     con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA busy_timeout = 30000;")
+        con.execute("PRAGMA journal_mode = WAL;")
+    except sqlite3.OperationalError:
+        pass
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(cold_emails)").fetchall()}
     if "followup_count" not in cols:
