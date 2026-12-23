@@ -398,15 +398,91 @@ def run_application_engine():
             print(f"Subprocess error: {e}")
 
 
+_ALLOWED_OVERRIDE_STATUSES = {
+    "SUBMITTED",
+    "REJECTED",
+    "NEEDS_MANUAL_CAPTCHA",
+    "UNSUPPORTED_FORM",
+    "NEEDS_MANUAL_ACTION",
+    "APPLY_ON_SITE",
+}
+_POST_SUBMIT_STAGES = {"SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER"}
+_ADVANCED_RECRUITER_STAGES = {"ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER"}
+
+
+def _parse_iso_ts(val: str) -> datetime | None:
+    s = (val or "").strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _normalize_override_entry(raw_val) -> dict | None:
+    if isinstance(raw_val, str):
+        st = raw_val.strip().upper()
+        if st not in _ALLOWED_OVERRIDE_STATUSES:
+            return None
+        return {"status": st, "updated_at": "", "note": "", "source": "sync", "unsupported_fields": []}
+    if isinstance(raw_val, dict):
+        st = str(raw_val.get("status") or "").strip().upper()
+        if st not in _ALLOWED_OVERRIDE_STATUSES:
+            return None
+        fields = raw_val.get("unsupported_fields")
+        return {
+            "status": st,
+            "updated_at": str(raw_val.get("updated_at") or "").strip(),
+            "note": str(raw_val.get("note") or "").strip(),
+            "source": str(raw_val.get("source") or "extension").strip()[:40],
+            "unsupported_fields": [str(f)[:80] for f in fields[:15]] if isinstance(fields, list) else [],
+        }
+    return None
+
+
+def _merge_override_maps(*maps: dict) -> dict:
+    merged: dict[str, dict | str] = {}
+    for m in maps:
+        if not isinstance(m, dict):
+            continue
+        for jid, raw_val in m.items():
+            parsed = _normalize_override_entry(raw_val)
+            if not parsed:
+                continue
+            existing = _normalize_override_entry(merged.get(jid))
+            if not existing:
+                merged[jid] = raw_val
+                continue
+            t_new = _parse_iso_ts(parsed["updated_at"])
+            t_old = _parse_iso_ts(existing["updated_at"])
+            if t_new and t_old:
+                if t_new >= t_old:
+                    merged[jid] = raw_val
+            elif t_new and not t_old:
+                merged[jid] = raw_val
+            elif not t_new and t_old:
+                continue
+            else:
+                merged[jid] = raw_val
+    return merged
+
+
 def sync_manual_overrides():
-    """Merge local and GitHub data/manual_overrides.json into applications.db across Phone & Laptop."""
-    overrides: dict[str, str] = {}
+    """Merge local and GitHub data/manual_overrides.json into applications.db with conflict protection."""
+    local_data = {}
+    remote_data = {}
     local_path = Path("data/manual_overrides.json")
     try:
         if local_path.exists():
             data = json.loads(local_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                overrides.update(data)
+                local_data = data
     except Exception:
         pass
     try:
@@ -417,21 +493,52 @@ def sync_manual_overrides():
         if resp.status_code == 200:
             remote = resp.json()
             if isinstance(remote, dict):
-                overrides.update(remote)
+                remote_data = remote
     except Exception:
         pass
+    overrides = _merge_override_maps(local_data, remote_data)
     if not overrides:
         return
     con = get_db()
     applied = 0
-    for jid, st_val in overrides.items():
-        if st_val in ("SUBMITTED", "REJECTED"):
-            cur = con.execute(
-                "UPDATE applications SET status=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=? AND status != ?",
-                (st_val, jid, st_val),
-            )
-            applied += cur.rowcount or 0
-    con.commit()
+    for jid, raw_val in overrides.items():
+        entry = _normalize_override_entry(raw_val)
+        if not entry:
+            continue
+        st_val = entry["status"]
+        row = con.execute(
+            "SELECT status, updated_at, rationale FROM applications WHERE job_id=?",
+            (jid,),
+        ).fetchone()
+        if not row or row["status"] == st_val:
+            continue
+
+        db_status = row["status"] or ""
+        in_ts = _parse_iso_ts(entry["updated_at"])
+        db_ts = _parse_iso_ts(row["updated_at"] or "")
+
+        # Protect newer recruiter progression / submitted confirmation from stale overrides
+        if db_status in _ADVANCED_RECRUITER_STAGES:
+            if not (in_ts and db_ts and in_ts > db_ts):
+                continue
+        if db_status == "SUBMITTED" and st_val in ("APPLY_ON_SITE", "NEEDS_MANUAL_CAPTCHA", "UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION"):
+            if not (in_ts and db_ts and in_ts > db_ts):
+                continue
+        if in_ts and db_ts and in_ts < db_ts and db_status in _POST_SUBMIT_STAGES:
+            continue
+
+        note_parts = []
+        if entry["note"]:
+            note_parts.append(entry["note"][:200])
+        if entry["unsupported_fields"]:
+            note_parts.append("Unsupported fields: " + ", ".join(entry["unsupported_fields"][:6]))
+        note_text = " | ".join(note_parts)
+
+        fields = {"event_note": note_text or f"Synced override -> {st_val}", "event_source": entry["source"] or "extension"}
+        if note_text:
+            fields["rationale"] = note_text[:300]
+        update_status(con, jid, st_val, **fields)
+        applied += 1
     if applied:
         print(f"🔁 Synced {applied} cross-device manual status updates into DB.")
 
@@ -476,10 +583,12 @@ def rescue_stranded_jobs():
 
 
 def export_extension_jobs():
-    """Export enriched connected JSON index for Chrome/Edge Job Agent extension & mobile sync."""
+    """Export enriched connected JSON index, 11-state email health, and global dedup registry for Chrome/Edge extension."""
+    import email_delivery
+
     con = get_db()
     rows = con.execute(
-        "SELECT job_id, company, title, url, description, score, status, draft_answers, created_at FROM applications"
+        "SELECT job_id, company, title, url, description, score, status, draft_answers, created_at, updated_at, rationale FROM applications"
     ).fetchall()
     kb_map = {}
     try:
@@ -488,26 +597,133 @@ def export_extension_jobs():
                 kb_map[re.sub(r"[^a-z0-9]+", " ", fix_mojibake(kr["company_name"]).lower()).strip()] = kr["strategy"]
     except Exception:
         pass
-    outreach_map = {}
+
+    outreach_map: dict[str, dict] = {}
+    outreach_emails: dict[str, dict] = {}
+    active_domains: set[str] = set()
+    delivery_counts = {st: 0 for st in email_delivery.DELIVERY_STATUSES}
+    total_outreach = 0
+
     try:
-        for cr in con.execute(
-            "SELECT company, email, status FROM cold_emails ORDER BY CASE status WHEN 'SENT' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, id DESC"
-        ).fetchall():
+        cold_rows = con.execute(
+            """SELECT company, email, domain, status, delivery_status, retry_count, next_retry_at, gmail_retry_until, error_msg
+               FROM cold_emails
+               ORDER BY CASE delivery_status
+                          WHEN 'DELIVERED' THEN 0
+                          WHEN 'SENT_TO_GMAIL' THEN 1
+                          WHEN 'DELIVERY_PENDING' THEN 2
+                          WHEN 'QUEUED' THEN 3
+                          ELSE 4
+                        END, id DESC"""
+        ).fetchall()
+        for cr in cold_rows:
+            total_outreach += 1
+            em = (cr["email"] or "").strip().lower()
+            dom = (cr["domain"] or (em.split("@", 1)[1] if "@" in em else "")).strip().lower()
+            raw_ds = (cr["delivery_status"] or "").strip().upper()
+            if raw_ds not in delivery_counts:
+                if (cr["status"] or "") == "SENT":
+                    raw_ds = "SENT_TO_GMAIL"
+                elif (cr["status"] or "") == "QUEUED":
+                    raw_ds = "QUEUED"
+                else:
+                    raw_ds = "UNKNOWN"
+            delivery_counts[raw_ds] = delivery_counts.get(raw_ds, 0) + 1
+
+            info = {
+                "status": cr["status"] or "UNKNOWN",
+                "delivery_status": raw_ds,
+                "company": fix_mojibake(cr["company"] or ""),
+                "retry_count": int(cr["retry_count"] or 0),
+                "next_retry_at": cr["next_retry_at"] or "",
+                "gmail_retry_until": cr["gmail_retry_until"] or "",
+                "error": (cr["error_msg"] or "")[:140],
+            }
+            if em and em not in outreach_emails:
+                outreach_emails[em] = info
+            if dom and (
+                cr["status"] in ("QUEUED", "SENT", "REPLIED")
+                or raw_ds in ("QUEUED", "SENT_TO_GMAIL", "DELIVERY_PENDING", "TEMPORARY_DELIVERY_FAILURE", "DELIVERED", "RATE_LIMITED")
+            ):
+                active_domains.add(dom)
             ck = re.sub(r"[^a-z0-9]+", " ", fix_mojibake(cr["company"] or "").lower()).strip()
             if ck and ck not in outreach_map:
-                outreach_map[ck] = (cr["status"], cr["email"])
+                outreach_map[ck] = {"email": em, **info}
     except Exception:
         pass
+
+    optouts: list[str] = []
+    try:
+        optouts = [
+            (r["pattern"] or "").strip().lower()
+            for r in con.execute("SELECT pattern FROM email_optouts").fetchall()
+            if r["pattern"]
+        ]
+    except Exception:
+        pass
+
+    sender_status = "HEALTHY"
+    sender_detail = ""
+    sender_last_sync = ""
+    try:
+        srow = con.execute(
+            "SELECT status, last_error, updated_at FROM sender_account_health ORDER BY updated_at DESC LIMIT 1"
+        ).fetchone()
+        if srow:
+            sender_status = srow["status"] or "HEALTHY"
+            sender_detail = (srow["last_error"] or "")[:160]
+            sender_last_sync = srow["updated_at"] or ""
+    except Exception:
+        pass
+
+    last_run_status = "UNKNOWN"
+    last_run_at = ""
+    try:
+        rrow = con.execute(
+            "SELECT status, COALESCE(finished_at, started_at) AS run_ts FROM agent_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if rrow:
+            last_run_status = rrow["status"] or "UNKNOWN"
+            last_run_at = rrow["run_ts"] or ""
+    except Exception:
+        pass
+
+    email_health = {
+        **delivery_counts,
+        "total_outreach": total_outreach,
+        "accepted_by_gmail": delivery_counts["SENT_TO_GMAIL"] + delivery_counts["DELIVERY_PENDING"] + delivery_counts["DELIVERED"],
+        "confirmed_delivered": delivery_counts["DELIVERED"],
+        "pending_or_retry": (
+            delivery_counts["QUEUED"]
+            + delivery_counts["DELIVERY_PENDING"]
+            + delivery_counts["TEMPORARY_DELIVERY_FAILURE"]
+            + delivery_counts["SMTP_CONNECTION_REFUSED"]
+            + delivery_counts["SMTP_TIMEOUT"]
+            + delivery_counts["RATE_LIMITED"]
+        ),
+        "bounced_or_invalid": delivery_counts["PERMANENT_BOUNCE"] + delivery_counts["INVALID_ADDRESS"],
+        "sender_status": sender_status,
+        "sender_detail": sender_detail,
+        "sender_last_sync": sender_last_sync,
+    }
 
     counts = {
         "apply_yourself": sum(1 for r in rows if r["status"] == "APPLY_ON_SITE"),
         "auto_queue": sum(1 for r in rows if r["status"] in ("DRAFTED", "AWAITING_APPROVAL")),
         "needs_captcha": sum(1 for r in rows if r["status"] == "NEEDS_MANUAL_CAPTCHA"),
+        "unsupported_form": sum(1 for r in rows if r["status"] in ("UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION")),
         "submitted": sum(1 for r in rows if r["status"] == "SUBMITTED"),
+        "acknowledged": sum(1 for r in rows if r["status"] == "ACKNOWLEDGED"),
+        "assessment": sum(1 for r in rows if r["status"] == "ASSESSMENT"),
+        "interview": sum(1 for r in rows if r["status"] == "INTERVIEW"),
+        "offer": sum(1 for r in rows if r["status"] == "OFFER"),
         "total": len(rows),
     }
     active = [
-        r for r in rows if r["status"] in ("APPLY_ON_SITE", "AWAITING_APPROVAL", "DRAFTED", "NEEDS_MANUAL_CAPTCHA")
+        r
+        for r in rows
+        if r["status"]
+        in ("APPLY_ON_SITE", "AWAITING_APPROVAL", "DRAFTED", "NEEDS_MANUAL_CAPTCHA", "UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION")
     ]
 
     def _ext_sort(r):
@@ -530,7 +746,7 @@ def export_extension_jobs():
         age = extract_job_age_days(r["description"] or "", fallback_ts=r["created_at"])
         fresh_lbl = "First 24h" if (age is not None and age <= 1) else ("Fresh <=3d" if (age is not None and age <= 3) else "Open")
         matched, _ = analyze_skill_match(r["title"] or "", r["description"] or "")
-        out_st, out_em = outreach_map.get(ck, ("NONE", ""))
+        out_info = outreach_map.get(ck) or {}
         jobs_out.append({
             "job_id": r["job_id"],
             "company": comp,
@@ -538,12 +754,18 @@ def export_extension_jobs():
             "url": r["url"],
             "score": r["score"] or 0,
             "status": r["status"],
+            "updated_at": r["updated_at"] or "",
             "freshness": fresh_lbl,
             "is_mnc": is_big_mnc(comp),
             "strategy": kb_map.get(ck, "EXPLORE"),
             "matched_skills": matched[:4],
-            "outreach_status": out_st,
-            "hr_email": out_em,
+            "outreach_status": out_info.get("status", "NONE"),
+            "delivery_status": out_info.get("delivery_status", "NONE"),
+            "retry_count": out_info.get("retry_count", 0),
+            "next_retry_at": out_info.get("next_retry_at", ""),
+            "gmail_retry_until": out_info.get("gmail_retry_until", ""),
+            "outreach_error": out_info.get("error", ""),
+            "hr_email": out_info.get("email", ""),
             "cover_letter": cover,
         })
     out_path = Path("data/extension_jobs.json")
@@ -553,7 +775,24 @@ def export_extension_jobs():
         for r in rows
         if r["status"] in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER") and r["url"]
     ]
-    out_path.write_text(json.dumps({"counts": counts, "jobs": jobs_out, "submitted_urls": submitted_urls[:1000]}, ensure_ascii=False), encoding="utf-8")
+    payload = {
+        "counts": counts,
+        "jobs": jobs_out,
+        "submitted_urls": submitted_urls[:1000],
+        "email_health": email_health,
+        "outreach_registry": {
+            "emails": outreach_emails,
+            "active_domains": sorted(active_domains),
+            "optouts": optouts,
+        },
+        "backend_meta": {
+            "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "last_run_status": last_run_status,
+            "last_run_at": last_run_at,
+            "next_run_interval_min": 15,
+        },
+    }
+    out_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":

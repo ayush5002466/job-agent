@@ -61,6 +61,7 @@
   ];
 
   let cachedJobsData = null;
+  let cachedSyncState = null;
   let hostEl = null;
   let shadow = null;
   let lastMatchedJob = null;
@@ -669,9 +670,85 @@
   let totalFilledThisRun = 0;
   let totalResumesThisRun = 0;
 
+  function formatDeliveryBadge(deliveryStatus, retryCount = 0) {
+    const map = {
+      QUEUED: "✉️ Queued for Gmail",
+      SENT_TO_GMAIL: "✉️ Accepted by Gmail (delivery unconfirmed)",
+      DELIVERY_PENDING: "⏳ Gmail Delivery Pending",
+      TEMPORARY_DELIVERY_FAILURE: `⚠️ Temp Delivery Failure (retry #${retryCount || 1})`,
+      DELIVERED: "✅ Confirmed Delivered",
+      PERMANENT_BOUNCE: "❌ Permanent Bounce",
+      INVALID_ADDRESS: "❌ Invalid Address",
+      SMTP_CONNECTION_REFUSED: "⚠️ SMTP Refused (Retrying)",
+      SMTP_TIMEOUT: "⚠️ SMTP Timeout (Retrying)",
+      RATE_LIMITED: "⚠️ Gmail Rate Limited",
+      UNKNOWN: "✉️ Delivery Unknown",
+    };
+    return map[deliveryStatus] || "";
+  }
+
+  function detectCaptchaChallenge() {
+    for (const f of document.querySelectorAll("iframe")) {
+      const src = (f.src || "").toLowerCase();
+      const title = (f.title || "").toLowerCase();
+      if (/recaptcha|hcaptcha|turnstile|challenges\.cloudflare|captcha/.test(src + " " + title) && isVisible(f)) {
+        return true;
+      }
+    }
+    const widget = document.querySelector("[class*='captcha' i], #cf-turnstile, .g-recaptcha, .h-captcha");
+    return Boolean(widget && isVisible(widget));
+  }
+
+  function collectMissingRequiredFields() {
+    const missingReq = [];
+    for (const el of document.querySelectorAll("input[required], textarea[required], select[required], input[aria-required='true']")) {
+      if (!isVisible(el) || (hostEl && hostEl.contains(el))) continue;
+      const tp = (el.type || "").toLowerCase();
+      if (["hidden", "submit", "button"].includes(tp)) continue;
+      if (tp === "file" ? !el.files?.length : !(el.value || "").trim()) {
+        const lbl = getFieldLabel(el).replace(/\*/g, "").trim();
+        if (lbl && missingReq.length < 5) missingReq.push(lbl.slice(0, 32));
+      }
+    }
+    return missingReq;
+  }
+
+  function detectVerifiedConfirmation() {
+    const txt = (document.body?.innerText || "").slice(0, 5000).toLowerCase();
+    const hasConfirmPhrase =
+      /\b(thank you for applying|thanks for applying|application (?:has been )?submitted|application received|we have received your application|successfully submitted your application)\b/i.test(
+        txt
+      );
+    if (!hasConfirmPhrase) return false;
+    return collectMissingRequiredFields().length === 0;
+  }
+
+  function syncJobStatusMessage(jobId, status, extra = {}, onDone = null) {
+    if (!jobId) return;
+    chrome.runtime.sendMessage(
+      {
+        type: "SET_JOB_STATUS",
+        jobId,
+        status,
+        note: extra.note || "",
+        unsupported_fields: extra.unsupported_fields || [],
+      },
+      (resp) => {
+        if (resp?.data) cachedJobsData = resp.data;
+        if (resp?.syncState) cachedSyncState = resp.syncState;
+        if (typeof onDone === "function") onDone(resp);
+      }
+    );
+  }
+
   async function runAutofillEverywhere() {
     totalFilledThisRun = 0;
     totalResumesThisRun = 0;
+    if (lastMatchedJob?.job_id) {
+      try {
+        sessionStorage.setItem(`careeros_interacted_${lastMatchedJob.job_id}`, "1");
+      } catch (_) {}
+    }
     updateDrawerStatus("Filling application fields...");
     const res = await autofillCurrentDocument();
     totalFilledThisRun += res.filled;
@@ -687,20 +764,24 @@
     }
 
     setTimeout(() => {
-      const missingReq = [];
-      for (const el of document.querySelectorAll("input[required], textarea[required], select[required], input[aria-required='true']")) {
-        if (!isVisible(el) || (hostEl && hostEl.contains(el))) continue;
-        const tp = (el.type || "").toLowerCase();
-        if (["hidden", "submit", "button"].includes(tp)) continue;
-        if (tp === "file" ? !el.files?.length : !(el.value || "").trim()) {
-          const lbl = getFieldLabel(el).replace(/\*/g, "").trim();
-          if (lbl && missingReq.length < 4) missingReq.push(lbl.slice(0, 28));
-        }
-      }
+      const hasCaptcha = detectCaptchaChallenge();
+      const missingReq = collectMissingRequiredFields();
       const msg = [];
       if (totalFilledThisRun > 0) msg.push(`Filled ${totalFilledThisRun} fields`);
       if (totalResumesThisRun > 0) msg.push("Resume PDF attached");
+      if (hasCaptcha) msg.push("🛑 CAPTCHA detected (complete manually)");
       if (missingReq.length) msg.push(`Unsupported/required left: ${missingReq.join(", ")}`);
+
+      if (hasCaptcha && lastMatchedJob?.job_id && lastMatchedJob.status !== "SUBMITTED" && lastMatchedJob.status !== "NEEDS_MANUAL_CAPTCHA") {
+        syncJobStatusMessage(lastMatchedJob.job_id, "NEEDS_MANUAL_CAPTCHA", {
+          note: "CAPTCHA detected by extension",
+        });
+      } else if (missingReq.length && lastMatchedJob?.job_id && lastMatchedJob.status === "APPLY_ON_SITE") {
+        syncJobStatusMessage(lastMatchedJob.job_id, "UNSUPPORTED_FORM", {
+          note: `Missing required fields: ${missingReq.join(", ")}`,
+          unsupported_fields: missingReq,
+        });
+      }
       updateDrawerStatus(msg.length ? `${msg.join(" · ")}. Review before submitting.` : "Ready — review fields and fill any personal scores yourself.");
     }, 550);
   }
@@ -709,6 +790,13 @@
     if (!shadow) return;
     const statusEl = shadow.getElementById("ja-status");
     if (statusEl) statusEl.textContent = msg;
+    const syncEl = shadow.getElementById("ja-sync-health");
+    if (syncEl && cachedSyncState) {
+      const pending = Number(cachedSyncState.pendingCount || 0);
+      syncEl.textContent = cachedSyncState.connected
+        ? `Backend Online${pending ? ` · ${pending} queued` : ""}`
+        : `Offline Mode${pending ? ` · ${pending} queued` : ""}`;
+    }
   }
 
   function copyValue(text, btn) {
@@ -739,7 +827,9 @@
     if (lastMatchedJob?.freshness === "First 24h") metaTags.push("🔥 <24h");
     if (lastMatchedJob?.is_mnc) metaTags.push("🏢 MNC");
     if (lastMatchedJob?.strategy && lastMatchedJob.strategy !== "EXPLORE") metaTags.push(lastMatchedJob.strategy);
-    if (lastMatchedJob?.outreach_status && lastMatchedJob.outreach_status !== "NONE") {
+    const delivBadge = formatDeliveryBadge(lastMatchedJob?.delivery_status, lastMatchedJob?.retry_count);
+    if (delivBadge) metaTags.push(delivBadge);
+    else if (lastMatchedJob?.outreach_status && lastMatchedJob.outreach_status !== "NONE") {
       metaTags.push(`✉️ ${lastMatchedJob.outreach_status}`);
     }
     const metaLine = metaTags.join(" · ");
@@ -749,9 +839,22 @@
     const coverText = lastMatchedJob?.cover_letter || PROFILE.defaultCoverLetter;
 
     const alreadyDone = isAlreadySubmittedUrl(cachedJobsData);
-    const defaultStatusMsg = alreadyDone
-      ? "⚠️ Already marked SUBMITTED / IN-PROCESS in DB — avoid duplicate apply."
-      : "Click Fill to complete form & attach PDF.";
+    const confirmedNow = detectVerifiedConfirmation();
+    const captchaNow = detectCaptchaChallenge();
+    const syncHealthTxt = cachedSyncState
+      ? `${cachedSyncState.connected ? "Backend Online" : "Offline Mode"}${cachedSyncState.pendingCount ? ` · ${cachedSyncState.pendingCount} pending` : ""}`
+      : "Synced";
+
+    let defaultStatusMsg = "Click Fill to complete form & attach PDF.";
+    if (alreadyDone) {
+      defaultStatusMsg = "⚠️ Already marked SUBMITTED / IN-PROCESS in DB — avoid duplicate apply.";
+    } else if (confirmedNow) {
+      defaultStatusMsg = "✅ Submission confirmation detected on page — click Mark Submitted to verify & sync.";
+    } else if (captchaNow) {
+      defaultStatusMsg = "🛑 CAPTCHA challenge detected — solve CAPTCHA after filling.";
+    }
+
+    const canQueueOutreach = Boolean(lastMatchedJob && (!lastMatchedJob.delivery_status || lastMatchedJob.delivery_status === "NONE"));
 
     shadow.innerHTML = `
       <style>
@@ -762,9 +865,10 @@
           box-shadow:0 18px 44px rgba(0,0,0,0.55); padding:13px; font-size:12px;
         }
         .ja-card.open { display:block; }
-        .ja-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+        .ja-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; }
         .ja-title { font-weight:800; font-size:13px; background:linear-gradient(90deg, #38bdf8, #818cf8); -webkit-background-clip:text; -webkit-text-fill-color:transparent; }
         .ja-close { background:none; border:none; color:#94a3b8; cursor:pointer; font-size:17px; line-height:1; }
+        .ja-health { font-size:9.5px; color:#94a3b8; margin-bottom:5px; }
         .ja-job { font-size:11.5px; font-weight:600; color:#e2e8f0; margin-bottom:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
         .ja-tags { font-size:10px; color:#38bdf8; margin-bottom:6px; line-height:1.35; }
         .ja-status {
@@ -793,6 +897,7 @@
             <span class="ja-title">CareerOS Extension</span>
             <button class="ja-close" id="ja-close" title="Close">×</button>
           </div>
+          <div class="ja-health" id="ja-sync-health">${syncHealthTxt}</div>
           <div class="ja-job" id="ja-job-title"></div>
           ${metaLine || skillsLine ? `<div class="ja-tags">${metaLine}${metaLine && skillsLine ? "<br/>" : ""}${skillsLine}</div>` : ""}
           <div class="ja-status" id="ja-status">${defaultStatusMsg}</div>
@@ -807,6 +912,13 @@
           <div class="ja-grid" id="ja-sync-row" style="margin-top:6px;${lastMatchedJob ? "" : "display:none;"}">
             <button class="ja-copy" id="mark-sub-btn" style="background:#065f46;border-color:#10b981;color:#ecfdf5;">✅ Mark Submitted</button>
             <button class="ja-copy" id="mark-rej-btn" style="background:#451a1a;border-color:#ef4444;color:#fee2e2;">🗑️ Closed</button>
+            <button class="ja-copy" id="mark-man-btn" style="grid-column:span 2;background:#1e293b;border-color:#f59e0b;color:#fde68a;">⚠️ Needs Manual / Unsupported</button>
+          </div>
+          <div id="ja-outreach-box" style="margin-top:6px;${canQueueOutreach ? "" : "display:none;"}">
+            <div style="display:flex;gap:4px;">
+              <input id="ja-hr-email" type="email" placeholder="HR / HM email for referral" style="flex:1;background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:4px 6px;font-size:10.5px;" />
+              <button class="ja-copy" id="ja-hr-btn" style="padding:4px 7px;">Queue</button>
+            </div>
           </div>
         </div>
         <button class="ja-fab" id="ja-fab" title="Click to Auto-Fill Form">
@@ -839,25 +951,85 @@
     const markJob = (newStatus, btn) => {
       if (!lastMatchedJob?.job_id) return;
       btn.disabled = true;
-      chrome.runtime.sendMessage(
-        { type: "SET_JOB_STATUS", jobId: lastMatchedJob.job_id, status: newStatus },
-        (resp) => {
-          btn.disabled = false;
-          if (resp?.ok) {
-            cachedJobsData = resp.data || cachedJobsData;
-            updateDrawerStatus(
-              resp.synced
-                ? `Marked ${newStatus} & synced to GitHub across devices!`
-                : `Marked ${newStatus} locally. Add Sync Token in extension popup to sync Laptop ↔ Phone.`
-            );
-          } else {
-            updateDrawerStatus("Could not update status.");
-          }
+      const missingReq = newStatus === "UNSUPPORTED_FORM" ? collectMissingRequiredFields() : [];
+      const extra = {
+        note:
+          newStatus === "SUBMITTED"
+            ? detectVerifiedConfirmation()
+              ? "Verified submission confirmation page"
+              : "Confirmed submitted by user in extension"
+            : newStatus === "UNSUPPORTED_FORM"
+            ? `Unsupported/manual required fields: ${missingReq.join(", ") || "portal custom fields"}`
+            : "Marked closed in extension",
+        unsupported_fields: missingReq,
+      };
+      syncJobStatusMessage(lastMatchedJob.job_id, newStatus, extra, (resp) => {
+        btn.disabled = false;
+        if (resp?.ok) {
+          updateDrawerStatus(
+            resp.synced
+              ? `Synced ${newStatus} to CareerOS across devices!`
+              : `Saved ${newStatus} locally (${resp.error || "will sync when token/network ready"}).`
+          );
+        } else {
+          updateDrawerStatus("Could not update status.");
         }
-      );
+      });
     };
     shadow.getElementById("mark-sub-btn")?.addEventListener("click", (e) => markJob("SUBMITTED", e.target));
     shadow.getElementById("mark-rej-btn")?.addEventListener("click", (e) => markJob("REJECTED", e.target));
+    shadow.getElementById("mark-man-btn")?.addEventListener("click", (e) => markJob("UNSUPPORTED_FORM", e.target));
+
+    shadow.getElementById("ja-hr-btn")?.addEventListener("click", (e) => {
+      const btn = e.target;
+      const email = (shadow.getElementById("ja-hr-email")?.value || "").trim();
+      if (!email) return;
+      btn.disabled = true;
+      chrome.runtime.sendMessage(
+        {
+          type: "QUEUE_OUTREACH_CONTACT",
+          contact: {
+            email,
+            company: lastMatchedJob?.company || "",
+            role_focus: lastMatchedJob?.title || "Hiring Manager / Warm Referral",
+            source_url: window.location.href,
+          },
+        },
+        (resp) => {
+          btn.disabled = false;
+          if (resp?.data) cachedJobsData = resp.data;
+          if (resp?.syncState) cachedSyncState = resp.syncState;
+          if (resp?.ok) {
+            updateDrawerStatus(resp.message || `Queued ${email} for outreach!`);
+          } else {
+            updateDrawerStatus(resp?.error || "Duplicate or invalid outreach email blocked.");
+          }
+        }
+      );
+    });
+
+    if (confirmedNow && lastMatchedJob?.job_id && lastMatchedJob.status !== "SUBMITTED") {
+      let interacted = false;
+      try {
+        interacted = sessionStorage.getItem(`careeros_interacted_${lastMatchedJob.job_id}`) === "1";
+      } catch (_) {}
+      if (interacted) {
+        syncJobStatusMessage(
+          lastMatchedJob.job_id,
+          "SUBMITTED",
+          { note: "Verified ATS submission confirmation page after autofill" },
+          (resp) => {
+            if (resp?.ok) {
+              updateDrawerStatus(
+                resp.synced
+                  ? "✅ Verified submission confirmation & synced to CareerOS!"
+                  : "✅ Verified submission confirmation (queued locally for sync)."
+              );
+            }
+          }
+        );
+      }
+    }
   }
 
   window.addEventListener("message", async (event) => {
@@ -891,7 +1063,10 @@
 
   function init() {
     chrome.runtime.sendMessage({ type: "GET_JOB_DATA" }, (resp) => {
-      if (resp?.ok) cachedJobsData = resp.data;
+      if (resp?.ok) {
+        cachedJobsData = resp.data;
+        cachedSyncState = resp.syncState || null;
+      }
       renderWidget(false);
     });
     setTimeout(() => renderWidget(false), 1200);

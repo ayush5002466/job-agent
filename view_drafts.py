@@ -9,7 +9,7 @@ except ImportError:
 
 import base64
 import csv
-from datetime import datetime
+from datetime import datetime, timezone
 import html
 import io
 import json
@@ -267,13 +267,19 @@ def _push_json_to_github(repo_path: str, data_obj, commit_msg: str) -> bool:
 def _save_manual_status(job_id: str, new_status: str) -> None:
     remote = fetch_remote_overrides(REMOTE_OVERRIDES_URL)
     local = _load_json_file(OVERRIDES_PATH, {})
-    overrides = {**remote, **(local if isinstance(local, dict) else {}), job_id: new_status}
+    ts_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    entry = {"status": new_status, "updated_at": ts_now, "source": "dashboard"}
+    overrides = {**(remote if isinstance(remote, dict) else {}), **(local if isinstance(local, dict) else {}), job_id: entry}
     OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
     OVERRIDES_PATH.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
     con = get_db()
     con.execute(
         "UPDATE applications SET status=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
         (new_status, job_id),
+    )
+    con.execute(
+        "INSERT INTO application_events (job_id, stage, note, source) VALUES (?, ?, ?, 'dashboard')",
+        (job_id, new_status, f"Dashboard status update -> {new_status}"),
     )
     con.commit()
     pushed = _push_json_to_github("data/manual_overrides.json", overrides, f"chore: sync {job_id} -> {new_status}")
@@ -295,26 +301,37 @@ def _queue_manual_contact(email: str, company: str, role_focus: str, source_url:
 
     con = get_db()
     cold_outreach._ensure_tables(con)
-    exists = con.execute("SELECT status FROM cold_emails WHERE email=? LIMIT 1", (em,)).fetchone()
+    if cold_outreach._is_opted_out(con, em, domain):
+        return False, f"{em} or @{domain} is on the opt-out / suppression list."
+    exists = con.execute(
+        """SELECT email, status, delivery_status FROM cold_emails
+           WHERE email=? OR (domain=? AND status IN ('QUEUED', 'SENT', 'REPLIED'))
+           LIMIT 1""",
+        (em, domain),
+    ).fetchone()
     if exists:
-        return False, f"{em} is already in Outreach ({exists['status']})."
+        ds = exists["delivery_status"] or exists["status"]
+        return False, f"Duplicate blocked: {exists['email']} at @{domain} is already {ds}."
+    if not cold_outreach._domain_resolves(domain, con=con):
+        return False, f"Domain @{domain} has no active MX mail servers."
 
     con.execute(
-        """INSERT OR IGNORE INTO cold_emails (email, company, domain, role_focus, source, source_url, status)
-           VALUES (?, ?, ?, ?, 'Manual Hiring Manager / Referral', ?, 'QUEUED')""",
+        """INSERT OR IGNORE INTO cold_emails (email, company, domain, role_focus, source, source_url, status, delivery_status)
+           VALUES (?, ?, ?, ?, 'Manual Hiring Manager / Referral', ?, 'QUEUED', 'QUEUED')""",
         (em, comp, domain, (role_focus or "Hiring Manager / Warm Referral")[:160], source_url[:300]),
     )
     con.commit()
 
     remote = fetch_remote_contacts(REMOTE_CONTACTS_URL)
     local = _load_json_file(CONTACTS_PATH, [])
-    by_email = {str(x.get("email", "")).lower(): x for x in (remote + (local if isinstance(local, list) else [])) if isinstance(x, dict)}
+    by_email = {str(x.get("email", "")).lower(): x for x in ((remote or []) + (local if isinstance(local, list) else [])) if isinstance(x, dict)}
     by_email[em] = {
         "email": em,
         "company": comp,
         "role_focus": role_focus or "Hiring Manager / Warm Referral",
         "source": "Manual Hiring Manager / Referral",
         "source_url": source_url,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     CONTACTS_PATH.parent.mkdir(parents=True, exist_ok=True)
     contacts_list = list(by_email.values())
@@ -327,16 +344,38 @@ def _queue_manual_contact(email: str, company: str, role_focus: str, source_url:
 def _apply_overrides_to_db() -> None:
     remote = fetch_remote_overrides(REMOTE_OVERRIDES_URL)
     local = _load_json_file(OVERRIDES_PATH, {})
-    overrides = {**remote, **(local if isinstance(local, dict) else {})}
+    overrides = {**(remote if isinstance(remote, dict) else {}), **(local if isinstance(local, dict) else {})}
     if not overrides or not DB.exists():
         return
     if remote:
         OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
         OVERRIDES_PATH.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
     con = get_db()
-    for jid, st_val in overrides.items():
-        if st_val in ("SUBMITTED", "REJECTED"):
-            con.execute("UPDATE applications SET status=? WHERE job_id=? AND status != ?", (st_val, jid, st_val))
+    allowed = {"SUBMITTED", "REJECTED", "NEEDS_MANUAL_CAPTCHA", "UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION", "APPLY_ON_SITE"}
+    protected = {"ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER"}
+    for jid, raw_val in overrides.items():
+        if isinstance(raw_val, dict):
+            st_val = str(raw_val.get("status") or "").strip().upper()
+            source = str(raw_val.get("source") or "sync")[:40]
+            note = str(raw_val.get("note") or "")[:200]
+        else:
+            st_val = str(raw_val or "").strip().upper()
+            source = "sync"
+            note = ""
+        if st_val not in allowed:
+            continue
+        row = con.execute("SELECT status FROM applications WHERE job_id=?", (jid,)).fetchone()
+        if not row or row["status"] == st_val:
+            continue
+        if row["status"] in protected:
+            continue
+        if row["status"] == "SUBMITTED" and st_val in ("NEEDS_MANUAL_CAPTCHA", "UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION", "APPLY_ON_SITE"):
+            continue
+        con.execute("UPDATE applications SET status=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (st_val, jid))
+        con.execute(
+            "INSERT INTO application_events (job_id, stage, note, source) VALUES (?, ?, ?, ?)",
+            (jid, st_val, note or f"Applied override -> {st_val}", source),
+        )
     con.commit()
 
 

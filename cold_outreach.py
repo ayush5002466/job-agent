@@ -663,15 +663,20 @@ def _sync_manual_cold_contacts(con) -> int:
         pass
 
     added = 0
+    seen_emails: set[str] = set()
     for item in entries:
         em = (item.get("email") or "").strip().lower()
+        if not em or em in seen_emails:
+            continue
+        seen_emails.add(em)
         comp = (item.get("company") or "").strip()
         role_focus = (item.get("role_focus") or "Hiring Manager / Warm Referral").strip()
         src = (item.get("source") or "Manual Hiring Manager / Referral").strip()
         src_url = (item.get("source_url") or "").strip()
-        if not em or not _is_valid_hr_email(em, require_hr_keyword=False):
+        if not _is_valid_hr_email(em, require_hr_keyword=False):
             continue
         added += _queue_contact(con, em, comp, role_focus, src, src_url)
+    con.commit()
     return added
 
 

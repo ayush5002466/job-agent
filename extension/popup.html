@@ -9,17 +9,34 @@
       margin: 0; width: 350px; background: #0f172a; color: #f8fafc;
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding: 14px;
     }
-    .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
     .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; color: #38bdf8; }
     .brand img { width: 24px; height: 24px; border-radius: 50%; }
     .mini-btn {
       background: #1e293b; color: #cbd5e1; border: 1px solid #334155;
       border-radius: 6px; padding: 4px 8px; font-size: 11px; cursor: pointer;
     }
-    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+    .sync-strip {
+      background: #111c33; border: 1px solid #1e293b; border-radius: 8px;
+      padding: 6px 8px; margin-bottom: 8px; font-size: 10.5px; color: #cbd5e1;
+      display: flex; flex-direction: column; gap: 3px;
+    }
+    .sync-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .dot-ok { color: #10b981; font-weight: 600; }
+    .dot-warn { color: #f59e0b; font-weight: 600; }
+    .dot-err { color: #f87171; font-weight: 600; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
     .stat { background: #1e293b; border-radius: 8px; padding: 7px 4px; text-align: center; }
     .stat b { display: block; font-size: 15px; color: #fff; }
     .stat span { font-size: 10px; color: #94a3b8; }
+    .email-bar {
+      background: #162033; border: 1px solid #1e293b; border-radius: 8px;
+      padding: 6px 8px; margin-bottom: 9px; font-size: 10.5px; color: #cbd5e1;
+    }
+    .email-bar-title { font-weight: 600; color: #38bdf8; margin-bottom: 3px; display: flex; justify-content: space-between; }
+    .email-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; text-align: center; }
+    .email-cell b { display: block; font-size: 12px; color: #f8fafc; }
+    .email-cell span { font-size: 9.5px; color: #94a3b8; }
     .btn-fill {
       width: 100%; background: linear-gradient(135deg, #4f46e5, #06b6d4); color: #fff;
       border: none; border-radius: 9px; padding: 9px; font-weight: 700; font-size: 13px;
@@ -32,10 +49,10 @@
     .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
     .tab {
       flex: 1; background: #1e293b; color: #94a3b8; border: 1px solid #334155;
-      border-radius: 7px; padding: 5px 4px; font-size: 11px; cursor: pointer; text-align: center;
+      border-radius: 7px; padding: 5px 3px; font-size: 10.5px; cursor: pointer; text-align: center;
     }
     .tab.active { background: #1d4ed8; color: #fff; border-color: #38bdf8; font-weight: 600; }
-    .list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .list { max-height: 200px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
     .item {
       display: block; text-decoration: none; background: #1e293b; border: 1px solid #334155;
       border-radius: 8px; padding: 7px 9px; color: #f8fafc;
@@ -49,22 +66,51 @@
 <body>
   <div class="top">
     <div class="brand"><img src="icons/icon48.png" alt="" /> AI Job Agent</div>
-    <button class="mini-btn" id="refresh-btn">Sync</button>
+    <div style="display:flex;gap:4px;">
+      <button class="mini-btn" id="flush-btn" style="display:none;border-color:#f59e0b;color:#fde68a;">Retry Sync</button>
+      <button class="mini-btn" id="refresh-btn">Sync</button>
+    </div>
   </div>
+
+  <div class="sync-strip">
+    <div class="sync-row">
+      <span id="conn-badge" class="dot-warn">Connecting...</span>
+      <span id="sync-time" style="color:#94a3b8;">--</span>
+    </div>
+    <div id="sync-error-line" class="dot-err" style="display:none;font-size:10px;word-break:break-word;"></div>
+  </div>
+
   <div class="stats">
     <div class="stat"><b id="c-apply">-</b><span>Apply Yourself</span></div>
     <div class="stat"><b id="c-queue">-</b><span>Auto Queue</span></div>
     <div class="stat"><b id="c-captcha">-</b><span>CAPTCHA</span></div>
     <div class="stat"><b id="c-sent">-</b><span>Submitted</span></div>
   </div>
+
+  <div class="email-bar">
+    <div class="email-bar-title">
+      <span>Global Email Delivery</span>
+      <span id="sender-health" style="color:#10b981;">Sender: --</span>
+    </div>
+    <div class="email-metrics">
+      <div class="email-cell"><b id="e-accepted">-</b><span>Gmail Acc.</span></div>
+      <div class="email-cell"><b id="e-delivered">-</b><span>Delivered</span></div>
+      <div class="email-cell"><b id="e-pending">-</b><span>Pending/Retry</span></div>
+      <div class="email-cell"><b id="e-bounced">-</b><span>Bounced</span></div>
+    </div>
+  </div>
+
   <button class="btn-fill" id="fill-tab-btn">Fill Current Tab & Attach PDF</button>
   <button class="btn-dash" id="open-dash-btn">Open Dashboard</button>
+
   <div class="tabs">
-    <button class="tab active" data-st="APPLY_ON_SITE">Apply Yourself</button>
-    <button class="tab" data-st="AWAITING_APPROVAL">Auto Queue</button>
+    <button class="tab active" data-st="APPLY_ON_SITE">Apply</button>
+    <button class="tab" data-st="AWAITING_APPROVAL">Queue</button>
     <button class="tab" data-st="NEEDS_MANUAL_CAPTCHA">CAPTCHA</button>
+    <button class="tab" data-st="UNSUPPORTED_FORM">Manual</button>
   </div>
   <div class="list" id="job-list"><div class="empty">Loading jobs...</div></div>
+
   <details style="margin-top:8px;font-size:11px;color:#94a3b8;">
     <summary style="cursor:pointer;color:#cbd5e1;">Cross-Device Sync (Laptop &harr; Phone)</summary>
     <div style="display:flex;gap:5px;margin-top:6px;">

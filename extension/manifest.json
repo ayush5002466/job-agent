@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Job Agent Autofill",
-  "version": "1.0.0",
-  "description": "Floating corner assistant to 1-click autofill job applications and attach your resume for manual CAPTCHA & portal verification.",
+  "version": "1.1.0",
+  "description": "CareerOS companion extension for Chrome & Edge: 1-click autofill, CAPTCHA/unsupported field detection, 11-state email delivery telemetry, and conflict-safe GitHub sync.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

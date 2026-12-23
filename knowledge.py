@@ -329,7 +329,7 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
             # 4. Update linked application & outreach knowledge
             linked_job_id = None
             if matched_comp:
-                ck = _norm_comp(matched_comp)
+                ck = _norm_company(matched_comp)
                 linked_rows = app_companies.get(ck, [])
                 target_app = next((r for r in linked_rows if r["status"] in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT")), linked_rows[0] if linked_rows else None)
                 linked_job_id = target_app["job_id"] if target_app else None
@@ -337,10 +337,16 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
                 if cat in ("APPLICATION_ACKNOWLEDGEMENT", "AUTOMATED_RESPONSE", "INTERVIEW_INVITE", "ASSESSMENT_INVITE", "POSITIVE_RECRUITER_RESPONSE", "REFERRAL_OFFERED", "INFO_REQUESTED"):
                     # Reliable recipient delivery proof: recipient mail server processed and replied!
                     if sender_dom:
-                        con.execute(
-                            "UPDATE cold_emails SET delivery_status='DELIVERED' WHERE domain=? AND status='SENT' AND COALESCE(delivery_status, '') != 'DELIVERED'",
-                            (sender_dom,),
-                        )
+                        if cat in ("INTERVIEW_INVITE", "ASSESSMENT_INVITE", "POSITIVE_RECRUITER_RESPONSE", "REFERRAL_OFFERED", "INFO_REQUESTED"):
+                            con.execute(
+                                "UPDATE cold_emails SET status='REPLIED', delivery_status='DELIVERED' WHERE domain=? AND status='SENT'",
+                                (sender_dom,),
+                            )
+                        else:
+                            con.execute(
+                                "UPDATE cold_emails SET delivery_status='DELIVERED' WHERE domain=? AND status='SENT' AND COALESCE(delivery_status, '') != 'DELIVERED'",
+                                (sender_dom,),
+                            )
                         email_delivery.record_domain_outcome(con, sender_dom, "DELIVERED")
 
                 if cat == "AUTOMATED_RESPONSE":
