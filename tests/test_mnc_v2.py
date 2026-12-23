@@ -93,6 +93,7 @@ class CareerOSV2Tests(unittest.TestCase):
         self.assertEqual(mnc_master.classify_company("TinyStartup Labs")["is_mnc"], 0)
         # Word-boundary: 'Arm', 'HP', 'F5', 'EY' must NOT false-match unrelated substrings
         self.assertEqual(mnc_master.classify_company("Farmhouse AI")["is_mnc"], 0)
+        self.assertEqual(mnc_master.classify_company("Spatial alphabet")["is_mnc"], 0)
         self.assertEqual(mnc_master.classify_company("TrustCore Tech")["is_mnc"], 0)
         self.assertEqual(mnc_master.classify_company("EY")["is_mnc"], 1)
 

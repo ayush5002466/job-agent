@@ -52,7 +52,7 @@ def _entry(
 
 MNC_MASTER_CATALOG: tuple[dict, ...] = (
     # ================= A. Global Big Tech =================
-    _entry("Google", "A. Global Big Tech", "P0", True, "google.com", "https://www.google.com/about/careers/applications/", ("google", "alphabet", "waymo", "deepmind")),
+    _entry("Google", "A. Global Big Tech", "P0", True, "google.com", "https://www.google.com/about/careers/applications/", ("google", "alphabet inc", "waymo", "deepmind")),
     _entry("Microsoft", "A. Global Big Tech", "P0", True, "microsoft.com", "https://careers.microsoft.com/", ("microsoft", "microsoft india")),
     _entry("Amazon", "A. Global Big Tech", "P0", True, "amazon.com", "https://www.amazon.jobs/", ("amazon", "aws", "amazon development centre")),
     _entry("Apple", "A. Global Big Tech", "P0", True, "apple.com", "https://jobs.apple.com/en-in/search", ("apple", "apple india")),
