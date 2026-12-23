@@ -34,7 +34,13 @@ CREATE TABLE IF NOT EXISTS cold_emails (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     sent_at TIMESTAMP,
     followup_count INTEGER DEFAULT 0,
-    followup_sent_at TIMESTAMP
+    followup_sent_at TIMESTAMP,
+    delivery_status TEXT DEFAULT 'QUEUED',
+    retry_count INTEGER DEFAULT 0,
+    next_retry_at TIMESTAMP,
+    gmail_retry_until TIMESTAMP,
+    message_id TEXT,
+    last_error_code TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_cold_status ON cold_emails(status);
 
@@ -143,6 +149,46 @@ CREATE TABLE IF NOT EXISTS gmail_responses (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_gmail_resp_cat ON gmail_responses(category);
+
+CREATE TABLE IF NOT EXISTS email_domains (
+    domain TEXT PRIMARY KEY,
+    has_mx INTEGER DEFAULT 0,
+    mx_hosts TEXT,
+    dns_ok INTEGER DEFAULT 1,
+    smtp_refused_count INTEGER DEFAULT 0,
+    temp_failure_count INTEGER DEFAULT 0,
+    perm_bounce_count INTEGER DEFAULT 0,
+    accepted_count INTEGER DEFAULT 0,
+    confirmed_delivered_count INTEGER DEFAULT 0,
+    last_error TEXT,
+    cooldown_until TIMESTAMP,
+    checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sender_account_health (
+    account TEXT PRIMARY KEY,
+    status TEXT DEFAULT 'HEALTHY',
+    last_error TEXT,
+    consecutive_failures INTEGER DEFAULT 0,
+    sent_24h INTEGER DEFAULT 0,
+    rate_limited_until TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS email_delivery_logs (
+    id INTEGER PRIMARY KEY,
+    cold_email_id INTEGER,
+    email TEXT NOT NULL,
+    domain TEXT,
+    kind TEXT DEFAULT 'COLD_OUTREACH',
+    delivery_status TEXT NOT NULL,
+    attempt INTEGER DEFAULT 1,
+    smtp_port INTEGER,
+    error_code TEXT,
+    detail TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_logs_email ON email_delivery_logs(email);
 """
 
 def get_db():
@@ -155,6 +201,20 @@ def get_db():
         con.execute("ALTER TABLE cold_emails ADD COLUMN followup_count INTEGER DEFAULT 0")
     if "followup_sent_at" not in cols:
         con.execute("ALTER TABLE cold_emails ADD COLUMN followup_sent_at TIMESTAMP")
+    if "delivery_status" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN delivery_status TEXT DEFAULT 'QUEUED'")
+        con.execute("UPDATE cold_emails SET delivery_status='SENT_TO_GMAIL' WHERE status='SENT'")
+        con.execute("UPDATE cold_emails SET delivery_status='PERMANENT_BOUNCE' WHERE status='FAILED'")
+    if "retry_count" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN retry_count INTEGER DEFAULT 0")
+    if "next_retry_at" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN next_retry_at TIMESTAMP")
+    if "gmail_retry_until" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN gmail_retry_until TIMESTAMP")
+    if "message_id" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN message_id TEXT")
+    if "last_error_code" not in cols:
+        con.execute("ALTER TABLE cold_emails ADD COLUMN last_error_code TEXT")
     return con
 
 

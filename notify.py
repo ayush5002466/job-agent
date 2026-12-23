@@ -6,6 +6,7 @@ import smtplib
 from email.message import EmailMessage
 
 from db import get_db
+import email_delivery
 from job_utils import analyze_skill_match, fix_mojibake, is_big_mnc, load_profile
 
 
@@ -114,9 +115,10 @@ def notify_fresh_matches(limit: int = 20) -> int:
         subtype="html",
     )
 
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
-        server.login(gmail_user, gmail_pass)
-        server.send_message(msg)
+    ok, d_status, _, err_s = email_delivery.send_via_gmail(con, msg, gmail_user, gmail_pass, recipient=gmail_user, kind="ALERT_DIGEST")
+    if not ok:
+        print(f"Alert email deferred ({d_status}): {err_s}")
+        return 0
 
     for r in batch:
         con.execute("INSERT OR IGNORE INTO notified_jobs (job_id) VALUES (?)", (r["job_id"],))
@@ -153,18 +155,15 @@ def notify_recruiter_responses(con=None) -> int:
     msg["From"] = gmail_user
     msg["To"] = gmail_user
     msg.set_content("\n---\n".join(lines))
-    try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
-            server.login(gmail_user, gmail_pass)
-            server.send_message(msg)
+    ok, d_status, _, err_s = email_delivery.send_via_gmail(con, msg, gmail_user, gmail_pass, recipient=gmail_user, kind="RECRUITER_ALERT")
+    if ok:
         for r in rows:
             con.execute("UPDATE gmail_responses SET status='NOTIFIED' WHERE id=?", (r["id"],))
         con.commit()
         print(f"🚨 Sent urgent recruiter response alert for {len(rows)} message(s).")
         return len(rows)
-    except Exception as e:
-        print(f"Recruiter response alert skipped: {e}")
-        return 0
+    print(f"Recruiter response alert skipped ({d_status}): {err_s}")
+    return 0
 
 
 if __name__ == "__main__":

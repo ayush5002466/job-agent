@@ -877,6 +877,36 @@ try:
 
     # ================= 3. REFERRAL & OUTREACH =================
     elif active_section.startswith("✉️"):
+        try:
+            sender_h = con.execute("SELECT * FROM sender_account_health ORDER BY updated_at DESC LIMIT 1").fetchone()
+            bad_domains_h = con.execute(
+                """SELECT domain, has_mx, smtp_refused_count, temp_failure_count, perm_bounce_count, last_error
+                   FROM email_domains
+                   WHERE smtp_refused_count > 0 OR temp_failure_count > 0 OR perm_bounce_count > 0 OR has_mx = 0
+                   ORDER BY (smtp_refused_count + temp_failure_count + perm_bounce_count) DESC LIMIT 12"""
+            ).fetchall()
+        except Exception:
+            sender_h = None
+            bad_domains_h = []
+
+        with st.expander("📡 Global Email Delivery Health & Retry Monitor", expanded=False):
+            d_stats = {}
+            for r in cold_rows:
+                ds = (r["delivery_status"] if "delivery_status" in r.keys() and r["delivery_status"] else r["status"]) or "UNKNOWN"
+                d_stats[ds] = d_stats.get(ds, 0) + 1
+            retry_q_cnt = sum(1 for r in cold_rows if r["status"] == "QUEUED" and ("retry_count" in r.keys() and (r["retry_count"] or 0) > 0))
+            dh1, dh2, dh3, dh4, dh5 = st.columns(5)
+            dh1.metric("Attempted", sum(1 for r in cold_rows if r["status"] in ("SENT", "FAILED")))
+            dh2.metric("Gmail Accepted", d_stats.get("SENT_TO_GMAIL", 0))
+            dh3.metric("Confirmed Delivered", d_stats.get("DELIVERED", 0))
+            dh4.metric("Pending / Temp Fail", d_stats.get("DELIVERY_PENDING", 0) + d_stats.get("TEMPORARY_DELIVERY_FAILURE", 0) + d_stats.get("SMTP_CONNECTION_REFUSED", 0) + d_stats.get("SMTP_TIMEOUT", 0))
+            dh5.metric("Permanent Bounces", d_stats.get("PERMANENT_BOUNCE", 0) + d_stats.get("INVALID_ADDRESS", 0))
+            s_badge = f"`{sender_h['status']}` (`{sender_h['account']}`)" if sender_h else "`HEALTHY` (ready)"
+            st.caption(f"**Sender Health:** {s_badge} · **Retry Queue:** `{retry_q_cnt}` scheduled with exponential backoff")
+            if bad_domains_h:
+                for bd in bad_domains_h[:8]:
+                    st.caption(f"🌐 `{bd['domain']}` — MX=`{'OK' if bd['has_mx'] else 'MISSING'}` · Refused=`{bd['smtp_refused_count']}` · TempFail=`{bd['temp_failure_count']}` · PermBounce=`{bd['perm_bounce_count']}`")
+
         top_a, top_b = st.columns([3, 1])
         with top_a:
             with st.expander("➕ Add Hiring Manager / CEO / HR Email (Auto-Syncs & Enters Warm Referral Drip)"):

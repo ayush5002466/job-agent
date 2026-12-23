@@ -15,6 +15,7 @@ import requests
 from groq import Groq
 
 from db import get_db
+import email_delivery
 from job_utils import (
     BLOCKED_SPAM_COMPANIES,
     FOREIGN_ONSITE_RE,
@@ -194,56 +195,10 @@ def _is_relevant_cold_company(company: str, domain: str = "") -> bool:
     return True
 
 
-def _domain_resolves(domain: str) -> bool:
-    """Verify domain has active DNS MX mail exchanger records (or fallback DNS lookup)."""
-    dom = (domain or "").strip().lower().rstrip(".")
-    if not dom or "." not in dom:
-        return False
-    if dom in _MX_CACHE:
-        return _MX_CACHE[dom]
-
-    mx_ok = None
-    try:
-        res = subprocess.run(
-            ["nslookup", "-type=mx", dom],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        out = f"{res.stdout}\n{res.stderr}".lower()
-        if "mail exchanger" in out or "mx preference" in out:
-            mx_ok = True
-        elif "nxdomain" in out or "can't find" in out or "no answer" in out or res.returncode == 0:
-            mx_ok = False
-    except FileNotFoundError:
-        mx_ok = None
-    except Exception:
-        mx_ok = None
-
-    if mx_ok is None:
-        try:
-            res = subprocess.run(
-                ["dig", "+short", "MX", dom],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
-            mx_ok = bool(lines)
-        except FileNotFoundError:
-            mx_ok = None
-        except Exception:
-            mx_ok = None
-
-    if mx_ok is None:
-        try:
-            socket.getaddrinfo(dom, None)
-            mx_ok = True
-        except Exception:
-            mx_ok = False
-
-    _MX_CACHE[dom] = bool(mx_ok)
-    return _MX_CACHE[dom]
+def _domain_resolves(domain: str, con=None) -> bool:
+    """Verify domain has real DNS MX mail exchanger records via DoH + DB cache."""
+    has_mx, _, _ = email_delivery.verify_domain_mx(con, domain)
+    return has_mx
 
 
 def _is_opted_out(con, email: str, domain: str) -> bool:
@@ -280,11 +235,11 @@ def _queue_contact(
     ).fetchone()
     if exists:
         return 0
-    if not _domain_resolves(domain):
+    if not _domain_resolves(domain, con=con):
         return 0
     con.execute(
-        """INSERT OR IGNORE INTO cold_emails (email, company, domain, role_focus, source, source_url, status)
-           VALUES (?, ?, ?, ?, ?, ?, 'QUEUED')""",
+        """INSERT OR IGNORE INTO cold_emails (email, company, domain, role_focus, source, source_url, status, delivery_status)
+           VALUES (?, ?, ?, ?, ?, ?, 'QUEUED', 'QUEUED')""",
         (em, comp, domain, role_focus[:160], source, source_url[:300]),
     )
     return 1
@@ -750,9 +705,9 @@ def discover_hr_contacts(con=None) -> int:
                 (row["id"],),
             )
             continue
-        if not _domain_resolves(dom):
+        if not _domain_resolves(dom, con=con):
             con.execute(
-                "UPDATE cold_emails SET status='SKIPPED', error_msg='Filtered domain with no active DNS MX record' WHERE id=?",
+                "UPDATE cold_emails SET status='SKIPPED', delivery_status='INVALID_ADDRESS', error_msg='Filtered domain with no active DNS MX record' WHERE id=?",
                 (row["id"],),
             )
             continue
@@ -995,8 +950,17 @@ def _select_due_followups(con, limit: int = 1) -> list:
             continue
         if not _is_relevant_cold_company(comp, dom):
             continue
-        if not _domain_resolves(dom):
+        if not _domain_resolves(dom, con=con):
             continue
+        if "delivery_status" in r.keys() and r["delivery_status"] in ("DELIVERY_PENDING", "PERMANENT_BOUNCE", "INVALID_ADDRESS"):
+            continue
+        if "gmail_retry_until" in r.keys() and r["gmail_retry_until"]:
+            try:
+                still_retrying = con.execute("SELECT 1 WHERE ? > CURRENT_TIMESTAMP", (r["gmail_retry_until"],)).fetchone()
+                if still_retrying:
+                    continue
+            except Exception:
+                pass
         due.append(r)
         if len(due) >= limit:
             break
@@ -1021,6 +985,19 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
 
     con = con or get_db()
     _ensure_tables(con)
+
+    # Check sender account health / active rate-limit cooldown
+    sh = con.execute("SELECT status, rate_limited_until, last_error FROM sender_account_health WHERE account=?", (gmail_user,)).fetchone()
+    if sh:
+        if sh["status"] == "AUTH_ERROR":
+            print(f"🚨 Gmail sender {gmail_user} has AUTH_ERROR ({sh['last_error']}); aborting outreach until fixed.")
+            return 0
+        if sh["rate_limited_until"]:
+            rl = con.execute("SELECT 1 WHERE ? > CURRENT_TIMESTAMP", (sh["rate_limited_until"],)).fetchone()
+            if rl:
+                print(f"⏸️ Gmail sender {gmail_user} rate-limited until {sh['rate_limited_until']} UTC; skipping run.")
+                return 0
+
     sent_24h = con.execute(
         """SELECT COUNT(*) FROM cold_emails
            WHERE (status='SENT' AND sent_at >= datetime('now', '-24 hours'))
@@ -1056,101 +1033,106 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
     sender_name = profile.get("name", "Ayush Saraswat")
 
     sent_count = 0
-    try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
-            server.login(gmail_user, gmail_pass)
-            for row in batch:
-                to_email = (row["email"] or "").strip()
-                dom = to_email.split("@", 1)[1].lower() if "@" in to_email else ""
-                if _is_opted_out(con, to_email, dom):
-                    con.execute("UPDATE cold_emails SET status='SKIPPED', error_msg='Opt-out suppression list' WHERE id=?", (row["id"],))
-                    con.commit()
-                    continue
-                company = row["company"] or "Company"
-                role_focus = row["role_focus"] or "Software / Backend Engineering"
-                subject = row["subject"] or ""
-                body = row["body"] or ""
-                if not subject or not body:
-                    subject, body = draft_cold_email(company, role_focus, profile, con=con)
+    for row in batch:
+        to_email = (row["email"] or "").strip()
+        dom = to_email.split("@", 1)[1].lower() if "@" in to_email else ""
+        if _is_opted_out(con, to_email, dom):
+            con.execute("UPDATE cold_emails SET status='SKIPPED', delivery_status='INVALID_ADDRESS', error_msg='Opt-out suppression list' WHERE id=?", (row["id"],))
+            con.commit()
+            continue
+        if "delivery_status" in row.keys() and row["delivery_status"] in ("DELIVERY_PENDING", "SENT_TO_GMAIL", "DELIVERED"):
+            continue
+        company = row["company"] or "Company"
+        role_focus = row["role_focus"] or "Software / Backend Engineering"
+        subject = row["subject"] or ""
+        body = row["body"] or ""
+        if not subject or not body:
+            subject, body = draft_cold_email(company, role_focus, profile, con=con)
 
-                msg = EmailMessage()
-                msg["Subject"] = subject
-                msg["From"] = f"{sender_name} <{gmail_user}>"
-                msg["To"] = to_email
-                msg.set_content(body)
-                msg.add_attachment(
-                    resume_bytes,
-                    maintype="application",
-                    subtype="pdf",
-                    filename=RESUME_PATH.name,
-                )
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = f"{sender_name} <{gmail_user}>"
+        msg["To"] = to_email
+        msg["Message-ID"] = email_delivery.generate_message_id(gmail_user)
+        msg.set_content(body)
+        msg.add_attachment(resume_bytes, maintype="application", subtype="pdf", filename=RESUME_PATH.name)
 
-                try:
-                    server.send_message(msg)
-                    con.execute(
-                        """UPDATE cold_emails
-                           SET status='SENT', subject=?, body=?, sent_at=CURRENT_TIMESTAMP, error_msg=NULL
-                           WHERE id=?""",
-                        (subject, body, row["id"]),
-                    )
-                    con.commit()
-                    sent_count += 1
-                    print(f"✉️ Sent cold email + resume -> {to_email} ({company})")
-                except Exception as send_err:
-                    con.execute(
-                        "UPDATE cold_emails SET status='FAILED', subject=?, body=?, error_msg=? WHERE id=?",
-                        (subject, body, str(send_err)[:250], row["id"]),
-                    )
-                    con.commit()
-                    print(f"❌ Cold email failed ({to_email}): {send_err}")
+        retries_so_far = (row["retry_count"] or 0) if "retry_count" in row.keys() else 0
+        ok, d_status, used_port, err_s = email_delivery.send_via_gmail(
+            con, msg, gmail_user, gmail_pass, cold_email_id=row["id"], recipient=to_email, kind="COLD_OUTREACH", attempt=retries_so_far + 1
+        )
+        if ok:
+            con.execute(
+                """UPDATE cold_emails
+                   SET status='SENT',
+                       delivery_status='SENT_TO_GMAIL',
+                       message_id=?,
+                       subject=?,
+                       body=?,
+                       sent_at=CURRENT_TIMESTAMP,
+                       next_retry_at=NULL,
+                       last_error_code=NULL,
+                       error_msg=NULL
+                   WHERE id=?""",
+                (msg["Message-ID"], subject, body, row["id"]),
+            )
+            con.commit()
+            sent_count += 1
+            print(f"✉️ Accepted by Gmail (port {used_port}) -> {to_email} ({company})")
+        else:
+            con.execute("UPDATE cold_emails SET subject=?, body=? WHERE id=?", (subject, body, row["id"]))
+            if d_status in ("AUTH_ERROR", "RATE_LIMITED"):
+                email_delivery.schedule_retry(con, row["id"], to_email, dom, d_status if d_status != "AUTH_ERROR" else "UNKNOWN", err_s, retries_so_far, smtp_port=used_port)
+                con.commit()
+                print(f"🛑 Pausing outreach batch due to {d_status}: {err_s}")
+                return sent_count
+            requeued = email_delivery.schedule_retry(con, row["id"], to_email, dom, d_status, err_s, retries_so_far, smtp_port=used_port)
+            con.commit()
+            print(f"{'🔁 Scheduled retry' if requeued else '❌ Terminal failure'} ({d_status}) -> {to_email}: {err_s}")
 
-            for frow in due_followups:
-                to_email = (frow["email"] or "").strip()
-                dom = to_email.split("@", 1)[1].lower() if "@" in to_email else ""
-                if _is_opted_out(con, to_email, dom):
-                    con.execute("UPDATE cold_emails SET status='SKIPPED', error_msg='Opt-out suppression list' WHERE id=?", (frow["id"],))
-                    con.commit()
-                    continue
-                company = frow["company"] or "Company"
-                role_focus = frow["role_focus"] or ""
-                subject, body = draft_followup_email(company, frow["subject"] or "", role_focus, profile)
+    for frow in due_followups:
+        to_email = (frow["email"] or "").strip()
+        dom = to_email.split("@", 1)[1].lower() if "@" in to_email else ""
+        if _is_opted_out(con, to_email, dom):
+            con.execute("UPDATE cold_emails SET status='SKIPPED', delivery_status='INVALID_ADDRESS', error_msg='Opt-out suppression list' WHERE id=?", (frow["id"],))
+            con.commit()
+            continue
+        company = frow["company"] or "Company"
+        role_focus = frow["role_focus"] or ""
+        subject, body = draft_followup_email(company, frow["subject"] or "", role_focus, profile)
 
-                msg = EmailMessage()
-                msg["Subject"] = subject
-                msg["From"] = f"{sender_name} <{gmail_user}>"
-                msg["To"] = to_email
-                msg.set_content(body)
-                msg.add_attachment(
-                    resume_bytes,
-                    maintype="application",
-                    subtype="pdf",
-                    filename=RESUME_PATH.name,
-                )
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = f"{sender_name} <{gmail_user}>"
+        msg["To"] = to_email
+        msg["Message-ID"] = email_delivery.generate_message_id(gmail_user)
+        msg.set_content(body)
+        msg.add_attachment(resume_bytes, maintype="application", subtype="pdf", filename=RESUME_PATH.name)
 
-                try:
-                    server.send_message(msg)
-                    con.execute(
-                        """UPDATE cold_emails
-                           SET followup_count = COALESCE(followup_count, 0) + 1,
-                               followup_sent_at = CURRENT_TIMESTAMP
-                           WHERE id=?""",
-                        (frow["id"],),
-                    )
-                    con.commit()
-                    sent_count += 1
-                    print(f"🔁 Sent 7-day follow-up + resume -> {to_email} ({company})")
-                except Exception as ferr:
-                    con.execute(
-                        """UPDATE cold_emails
-                           SET followup_count = COALESCE(followup_count, 0) + 1,
-                               error_msg = ?
-                           WHERE id=?""",
-                        (f"7-day follow-up failed: {str(ferr)[:200]}", frow["id"]),
-                    )
-                    con.commit()
-                    print(f"❌ 7-day follow-up failed ({to_email}): {ferr}")
-    except Exception as smtp_err:
-        print(f"Cold outreach SMTP connection error: {smtp_err}")
+        ok, d_status, used_port, err_s = email_delivery.send_via_gmail(
+            con, msg, gmail_user, gmail_pass, cold_email_id=frow["id"], recipient=to_email, kind="FOLLOWUP_7D", attempt=1
+        )
+        if ok:
+            con.execute(
+                """UPDATE cold_emails
+                   SET followup_count = COALESCE(followup_count, 0) + 1,
+                       followup_sent_at = CURRENT_TIMESTAMP,
+                       delivery_status = CASE WHEN delivery_status='DELIVERED' THEN 'DELIVERED' ELSE 'SENT_TO_GMAIL' END
+                   WHERE id=?""",
+                (frow["id"],),
+            )
+            con.commit()
+            sent_count += 1
+            print(f"🔁 Accepted 7-day follow-up by Gmail -> {to_email} ({company})")
+        else:
+            con.execute(
+                "UPDATE cold_emails SET last_error_code=?, error_msg=? WHERE id=?",
+                (d_status, f"7d follow-up {d_status}: {err_s[:180]}", frow["id"]),
+            )
+            con.commit()
+            print(f"⚠️ 7-day follow-up deferred ({d_status}) -> {to_email}: {err_s}")
+            if d_status in ("AUTH_ERROR", "RATE_LIMITED"):
+                break
 
     return sent_count
 

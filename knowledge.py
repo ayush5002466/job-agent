@@ -5,6 +5,7 @@ import os
 import re
 
 from db import get_db, record_event
+import email_delivery
 from job_utils import (
     analyze_skill_match,
     chat_json_with_fallback,
@@ -255,16 +256,42 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
             combined = f"{subj}\n{body}"
             cat = _classify_gmail_message(sender, subj, body)
 
-            # 1. Hard Bounce Detection
-            if cat == "HARD_BOUNCE":
+            # 1. Delivery Status Notification (DSN): Distinguish Temporary Failures (111 / Delivery incomplete) vs Permanent Bounces
+            if cat == "HARD_BOUNCE" or email_delivery.TEMP_SMTP_ERROR_RE.search(combined) and ("mailer-daemon" in sender or "postmaster" in sender or "delivery incomplete" in combined.lower()):
+                is_temp = bool(email_delivery.TEMP_SMTP_ERROR_RE.search(combined)) and not bool(email_delivery.PERM_BOUNCE_RE.search(combined))
+                dsn_class = email_delivery.classify_error(combined) if is_temp else "PERMANENT_BOUNCE"
+                if is_temp and dsn_class == "UNKNOWN":
+                    dsn_class = "DELIVERY_PENDING"
                 bounced_addrs = [e.lower() for e in EMAIL_IN_BODY_RE.findall(combined) if e.lower() in known_emails]
                 for addr in bounced_addrs:
                     cid, comp, dom = known_emails[addr]
-                    con.execute("UPDATE cold_emails SET status='FAILED', error_msg=? WHERE id=?", ("Learned hard bounce via Gmail IMAP", cid))
-                    store_fact(con, dom, "email_outcome", "hard_bounce", 0.98, "gmail_feedback")
-                    store_fact(con, comp, "hr_inbox_behavior", f"bounced_{addr}", 0.95, "gmail_feedback")
-                    stats["bounces"] += 1
-                    log_decision(con, "outreach", addr, comp, "LEARNED_BOUNCE", 0.0, 0.98, f"Detected bounce for {addr}; marked {dom} unsafe.", ["signal=bounce"])
+                    if is_temp:
+                        con.execute(
+                            """UPDATE cold_emails
+                               SET status='SENT',
+                                   delivery_status=?,
+                                   gmail_retry_until=datetime('now', '+48 hours'),
+                                   last_error_code=?,
+                                   error_msg=?
+                               WHERE id=? AND COALESCE(delivery_status, '') != 'DELIVERED'""",
+                            ("DELIVERY_PENDING" if "delivery incomplete" in combined.lower() else dsn_class, dsn_class, f"Gmail DSN transient deferral ({dsn_class}): {combined[:160].replace(chr(10), ' ')}", cid),
+                        )
+                        email_delivery.record_domain_outcome(con, dom, dsn_class, combined[:180])
+                        email_delivery.log_delivery_event(con, cid, addr, dom, dsn_class, 1, None, dsn_class, "Gmail temporary deferral / connection refused (do NOT mark invalid)")
+                        store_fact(con, dom, "email_outcome", f"temp_{dsn_class.lower()}", 0.85, "gmail_feedback")
+                    else:
+                        con.execute(
+                            "UPDATE cold_emails SET status='FAILED', delivery_status='PERMANENT_BOUNCE', last_error_code='PERMANENT_BOUNCE', error_msg=? WHERE id=?",
+                            ("Learned hard bounce via Gmail IMAP", cid),
+                        )
+                        email_delivery.record_domain_outcome(con, dom, "PERMANENT_BOUNCE", combined[:180])
+                        email_delivery.log_delivery_event(con, cid, addr, dom, "PERMANENT_BOUNCE", 1, None, "PERMANENT_BOUNCE", "Permanent bounce detected in Gmail")
+                        store_fact(con, addr, "email_outcome", "invalid_address", 0.98, "gmail_feedback")
+                        store_fact(con, comp, "hr_inbox_behavior", f"bounced_{addr}", 0.95, "gmail_feedback")
+                        stats["bounces"] += 1
+                        cur_dup = con.execute("SELECT 1 FROM knowledge_facts WHERE subject='gmail_imap' AND predicate='processed_msg' AND object=?", (msg_key,)).fetchone()
+                        if not cur_dup:
+                            log_decision(con, "outreach", addr, comp, "LEARNED_BOUNCE", 0.0, 0.98, f"Permanent bounce for single address {addr} (domain {dom} kept open unless multiple permanent bounces).", ["signal=perm_bounce"])
                 store_fact(con, "gmail_imap", "processed_msg", msg_key, 1.0, "gmail_feedback")
                 continue
 
@@ -306,6 +333,15 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
                 linked_rows = app_companies.get(ck, [])
                 target_app = next((r for r in linked_rows if r["status"] in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT")), linked_rows[0] if linked_rows else None)
                 linked_job_id = target_app["job_id"] if target_app else None
+
+                if cat in ("APPLICATION_ACKNOWLEDGEMENT", "AUTOMATED_RESPONSE", "INTERVIEW_INVITE", "ASSESSMENT_INVITE", "POSITIVE_RECRUITER_RESPONSE", "REFERRAL_OFFERED", "INFO_REQUESTED"):
+                    # Reliable recipient delivery proof: recipient mail server processed and replied!
+                    if sender_dom:
+                        con.execute(
+                            "UPDATE cold_emails SET delivery_status='DELIVERED' WHERE domain=? AND status='SENT' AND COALESCE(delivery_status, '') != 'DELIVERED'",
+                            (sender_dom,),
+                        )
+                        email_delivery.record_domain_outcome(con, sender_dom, "DELIVERED")
 
                 if cat == "AUTOMATED_RESPONSE":
                     store_fact(con, matched_comp, "hr_inbox_behavior", "auto_responder_ticket_or_portal", 0.92, "gmail_feedback")
@@ -486,10 +522,10 @@ def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
             strategy = "EXTENSION_PORTAL"
             conf = 0.88
             belief = f"Uses {primary_ats} portal workflow; route directly to Apply Yourself with extension autofill."
-        elif st_obj["hr_bounce"] >= 1 and st_obj["hr_sent"] == 0:
+        elif dom and (con.execute("SELECT perm_bounce_count, has_mx FROM email_domains WHERE domain=?", (dom,)).fetchone() or (0, 1))[0] >= 2:
             strategy = "AVOID_BOUNCE"
-            conf = 0.92
-            belief = f"Previous email bounced/blocked ({st_obj['hr_bounce']}); skip cold outreach to domain."
+            conf = 0.94
+            belief = f"Multiple permanent bounces recorded on {dom}; pause outreach to domain."
         else:
             strategy = "EXPLORE"
             conf = 0.65
@@ -636,8 +672,14 @@ def decide_job_action(con, job_row, captcha_companies: set[str] | None = None) -
 
 
 def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> list[tuple]:
-    """Reason over queued HR contacts using Company Knowledge & bounce history; skip bad domains & rank best."""
-    queued = con.execute("SELECT * FROM cold_emails WHERE status='QUEUED' ORDER BY id ASC").fetchall()
+    """Reason over queued HR contacts using Company Knowledge, MX health, retry schedule & domain reliability."""
+    queued = con.execute(
+        """SELECT * FROM cold_emails
+           WHERE status='QUEUED'
+             AND (next_retry_at IS NULL OR next_retry_at <= CURRENT_TIMESTAMP)
+             AND (gmail_retry_until IS NULL OR gmail_retry_until <= CURRENT_TIMESTAMP)
+           ORDER BY COALESCE(retry_count, 0) ASC, id ASC"""
+    ).fetchall()
     if not queued:
         return []
 
@@ -645,10 +687,14 @@ def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> 
         r["company_key"]: r
         for r in con.execute("SELECT * FROM company_knowledge").fetchall()
     }
-    fact_bounces = {
+    domain_health = {
+        r["domain"]: r
+        for r in con.execute("SELECT * FROM email_domains").fetchall()
+    } if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_domains'").fetchone() else {}
+    invalid_addrs = {
         r[0]
         for r in con.execute(
-            "SELECT subject FROM knowledge_facts WHERE predicate='email_outcome' AND object='hard_bounce'"
+            "SELECT subject FROM knowledge_facts WHERE predicate='email_outcome' AND object='invalid_address'"
         ).fetchall()
     }
     fact_autos = {
@@ -681,16 +727,37 @@ def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> 
         dom = (row["domain"] or "").lower().strip()
         em = (row["email"] or "").lower().strip()
         kb = kb_map.get(ckey)
+        dh = domain_health.get(dom)
 
-        if dom in fact_bounces or (kb and kb["strategy"] == "AVOID_BOUNCE"):
+        if em in invalid_addrs:
             con.execute(
-                "UPDATE cold_emails SET status='SKIPPED', error_msg='Knowledge Base: avoided bounced/blocked domain' WHERE id=?",
+                "UPDATE cold_emails SET status='SKIPPED', delivery_status='INVALID_ADDRESS', error_msg='Specific recipient address previously hard-bounced' WHERE id=?",
                 (row["id"],),
             )
-            log_decision(
-                con, "outreach", em, comp, "COLD_EMAIL_SKIP_BOUNCE", 0.0, 0.96,
-                f"Skipped {em} because Knowledge Base records prior bounce on domain {dom}.",
-                [f"domain={dom}", "fact=hard_bounce"],
+            continue
+
+        if dh:
+            if dh["has_mx"] == 0 and dh["checked_at"]:
+                con.execute(
+                    "UPDATE cold_emails SET status='SKIPPED', delivery_status='INVALID_ADDRESS', error_msg='Domain has no active MX mail records' WHERE id=?",
+                    (row["id"],),
+                )
+                continue
+            if (dh["perm_bounce_count"] or 0) >= 2:
+                con.execute(
+                    "UPDATE cold_emails SET status='SKIPPED', delivery_status='PERMANENT_BOUNCE', error_msg='Domain paused (>=2 permanent bounces)' WHERE id=?",
+                    (row["id"],),
+                )
+                continue
+            if dh["cooldown_until"]:
+                in_cool = con.execute("SELECT 1 WHERE ? > CURRENT_TIMESTAMP", (dh["cooldown_until"],)).fetchone()
+                if in_cool:
+                    continue
+
+        if kb and kb["strategy"] == "AVOID_BOUNCE" and (dh and (dh["perm_bounce_count"] or 0) >= 2):
+            con.execute(
+                "UPDATE cold_emails SET status='SKIPPED', delivery_status='PERMANENT_BOUNCE', error_msg='Knowledge Base: repeated permanent bounces' WHERE id=?",
+                (row["id"],),
             )
             continue
 
