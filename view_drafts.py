@@ -502,6 +502,21 @@ try:
         kb_decisions = []
         strat_row = None
 
+    try:
+        health_rows = con.execute("SELECT * FROM integration_health ORDER BY live_openings DESC").fetchall()
+        last_agent_run = con.execute("SELECT * FROM agent_runs ORDER BY id DESC LIMIT 1").fetchone()
+        gmail_resp_rows = con.execute("SELECT * FROM gmail_responses ORDER BY id DESC LIMIT 40").fetchall()
+        event_rows = con.execute("SELECT * FROM application_events ORDER BY id DESC LIMIT 500").fetchall()
+    except Exception:
+        health_rows = []
+        last_agent_run = None
+        gmail_resp_rows = []
+        event_rows = []
+
+    events_by_job: dict[str, list] = {}
+    for ev in event_rows:
+        events_by_job.setdefault(ev["job_id"], []).append(ev)
+
     # O(1) Cross-Connection Maps connecting Jobs <-> Outreach <-> Knowledge Brain
     kb_by_comp = {_norm_comp(c["company_name"]): c for c in kb_companies if c["company_name"]}
     cold_by_comp: dict[str, list] = {}
@@ -525,9 +540,9 @@ try:
             manual_jobs.append(r)
         elif st_val == "NEEDS_MANUAL_CAPTCHA":
             captcha_jobs.append(r)
-        elif st_val in ("AWAITING_APPROVAL", "DRAFTED"):
+        elif st_val in ("AWAITING_APPROVAL", "DRAFTED", "IN_PROGRESS"):
             review_jobs.append(r)
-        elif st_val == "SUBMITTED":
+        elif st_val in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER"):
             submitted_jobs.append(r)
 
         if st_val in ("APPLY_ON_SITE", "NEEDS_MANUAL_CAPTCHA", "AWAITING_APPROVAL", "DRAFTED") and not expired:
@@ -555,13 +570,30 @@ try:
         1 for r in (manual_jobs + captcha_jobs + review_jobs)
         if is_mnc_company(r["company"] or "")
     )
+    monitored_total = len(health_rows)
+    monitored_ok = sum(1 for h in health_rows if h["status"] == "OK")
+    monitored_fail = sum(1 for h in health_rows if h["status"] == "ERROR")
+    failed_attempts = sum(1 for r in rows if r["status"] in ("FAILED_SUBMIT", "FAILED_OTP"))
+    success_rate = int(round(100 * len(submitted_jobs) / max(1, len(submitted_jobs) + failed_attempts)))
+    interview_count = sum(1 for r in rows if r["status"] in ("INTERVIEW", "ASSESSMENT", "OFFER"))
+    pending_approvals = [g for g in gmail_resp_rows if g["requires_approval"] and g["status"] in ("NEW", "NOTIFIED")]
+
+    if last_agent_run:
+        r_state = last_agent_run["status"] or "IDLE"
+        r_fin = last_agent_run["finished_at"] or last_agent_run["started_at"] or ""
+        r_err = f" · Errors: `{last_agent_run['error_summary']}`" if last_agent_run["error_summary"] else ""
+        st.caption(
+            f"🤖 **Agent State:** `{r_state}` · **Last Run:** `{r_fin} UTC` · **Schedule:** Every ~10m · "
+            f"**Monitored Cos:** `{monitored_ok}/{monitored_total} OK` (`{monitored_fail} failed`) · "
+            f"**Auto-Apply Success Rate:** `{success_rate}%`{r_err}"
+        )
 
     # KPI Row
     k1, k2, k3, k4 = st.columns(4)
     k1.markdown(
         f'<div class="co-kpi"><div class="co-kpi-lbl">🔥 First-24h Strike</div>'
         f'<div class="co-kpi-val">{len(fresh_24h_active)}</div>'
-        f'<div class="co-kpi-sub">{active_mnc_count} active Big MNC roles</div></div>',
+        f'<div class="co-kpi-sub">{active_mnc_count} active Big MNC · {monitored_ok}/{monitored_total} ATS OK</div></div>',
         unsafe_allow_html=True,
     )
     k2.markdown(
@@ -573,13 +605,13 @@ try:
     k3.markdown(
         f'<div class="co-kpi"><div class="co-kpi-lbl">✉️ Referral & Outreach</div>'
         f'<div class="co-kpi-val">{cold_sent_count} <span style="font-size:1rem;color:#38bdf8;">/ {cold_queued_count}q</span></div>'
-        f'<div class="co-kpi-sub">{cold_followup_count} 7-day follow-ups sent</div></div>',
+        f'<div class="co-kpi-sub">{cold_followup_count} 7d follow-ups · {len(pending_approvals)} reply drafts</div></div>',
         unsafe_allow_html=True,
     )
     k4.markdown(
-        f'<div class="co-kpi"><div class="co-kpi-lbl">💬 Submitted & Replies</div>'
-        f'<div class="co-kpi-val">{len(submitted_jobs)} <span style="font-size:1rem;color:#10b981;">· {len(human_responsive)} replies</span></div>'
-        f'<div class="co-kpi-sub">{len(kb_companies)} companies profiled</div></div>',
+        f'<div class="co-kpi"><div class="co-kpi-lbl">💬 Submitted & Interviews</div>'
+        f'<div class="co-kpi-val">{len(submitted_jobs)} <span style="font-size:1rem;color:#10b981;">· {interview_count} inv / {len(human_responsive)} rep</span></div>'
+        f'<div class="co-kpi-sub">{success_rate}% submit rate · {len(kb_companies)} cos profiled</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -667,6 +699,11 @@ try:
                         for a in answers:
                             st.write(f"**{a.get('question', 'Cover Letter / Note')}**")
                             st.code(a.get("answer", ""), language=None)
+                job_evs = events_by_job.get(j["job_id"], [])
+                if job_evs:
+                    with st.popover(f"🕒 Lifecycle History ({len(job_evs)})"):
+                        for ev in job_evs[:10]:
+                            st.caption(f"`{ev['created_at']}` · **{ev['stage']}** ({ev['source']}) — {ev['note'] or ''}")
 
             with right:
                 st.markdown('<div class="co-box">', unsafe_allow_html=True)
@@ -866,6 +903,17 @@ try:
             st.download_button("⬇️ Download HR CSV", csv_buf.getvalue().encode("utf-8-sig"), "hr_emails.csv", "text/csv", use_container_width=True)
             st.link_button("📊 Open Google Sheet", GSHEET_URL, use_container_width=True)
 
+        if pending_approvals:
+            with st.expander(f"🚨 Gmail Recruiter Responses Awaiting Your Approval ({len(pending_approvals)})", expanded=True):
+                for gr in pending_approvals[:10]:
+                    st.markdown(f"**[{gr['category']}] {fix_mojibake(gr['company'] or '')}** — `{gr['subject']}` (`{gr['sender']}`)")
+                    st.caption(gr["summary"] or "")
+                    if gr["suggested_reply"]:
+                        st.code(gr["suggested_reply"], language=None)
+                        sender_em_m = re.search(r"[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}", gr["sender"] or "")
+                        if sender_em_m:
+                            st.link_button("📤 Open Reply in Gmail", _gmail_compose_url(sender_em_m.group(0), f"Re: {gr['subject'] or ''}", gr["suggested_reply"]))
+
         of1, of2 = st.columns([1.4, 2])
         with of1:
             c_filter = st.selectbox(
@@ -943,14 +991,14 @@ try:
                 st.write(f"- `{s}`: **{cnt}** companies")
             st.caption(f"Stored Knowledge Facts: `{kb_facts_count}` · Logged Decisions: `{len(kb_decisions)}`")
         with b2:
-            st.subheader("🏢 Top MNC Platform Distribution")
-            mnc_p: dict[str, int] = {}
-            for r in (manual_jobs + captcha_jobs + review_jobs + submitted_jobs):
-                if is_mnc_company(r["company"] or ""):
-                    p = _detect_platform(r)
-                    mnc_p[p] = mnc_p.get(p, 0) + 1
-            for p, cnt in sorted(mnc_p.items(), key=lambda x: x[1], reverse=True)[:8]:
-                st.write(f"- **{p}**: `{cnt}` roles")
+            st.subheader("🔌 Big MNC & ATS Integration Health")
+            if health_rows:
+                st.caption(f"Monitored: `{monitored_total}` | Functioning: `{monitored_ok}` | Failing: `{monitored_fail}`")
+                for h in health_rows[:14]:
+                    icon = "🟢" if h["status"] == "OK" else "🔴"
+                    st.caption(f"{icon} **{h['company']}** (`{h['adapter']}`) — Live: `{h['live_openings']}` · New: `{h['new_jobs']}` · <24h: `{h['first_24h_jobs']}`")
+            else:
+                st.caption("Integration telemetry populates on the next discovery cycle.")
 
         st.divider()
         strats = sorted({c["strategy"] for c in kb_companies if c["strategy"]})

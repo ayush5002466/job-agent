@@ -125,5 +125,47 @@ def notify_fresh_matches(limit: int = 20) -> int:
     return len(batch)
 
 
+def notify_recruiter_responses(con=None) -> int:
+    """Immediately alert candidate when Interview/Assessment/Referral/Human replies arrive in Gmail."""
+    gmail_user = os.getenv("GMAIL_USER", "").strip()
+    gmail_pass = os.getenv("GMAIL_APP_PASSWORD", "").strip()
+    if not gmail_user or not gmail_pass:
+        return 0
+    con = con or get_db()
+    rows = con.execute(
+        """SELECT * FROM gmail_responses
+           WHERE status='NEW' AND requires_approval=1
+           ORDER BY id DESC LIMIT 10"""
+    ).fetchall()
+    if not rows:
+        return 0
+
+    lines = []
+    for r in rows:
+        lines.append(
+            f"[{r['category']}] {r['company']} — {r['subject']}\n"
+            f"From: {r['sender']}\n"
+            f"Summary: {(r['summary'] or '')[:180]}\n"
+            f"Suggested Reply (awaiting your approval):\n{r['suggested_reply'] or '(open Gmail to respond)'}\n"
+        )
+    msg = EmailMessage()
+    msg["Subject"] = f"ACTION REQUIRED: {len(rows)} Recruiter / Interview Response(s) Detected"
+    msg["From"] = gmail_user
+    msg["To"] = gmail_user
+    msg.set_content("\n---\n".join(lines))
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
+            server.login(gmail_user, gmail_pass)
+            server.send_message(msg)
+        for r in rows:
+            con.execute("UPDATE gmail_responses SET status='NOTIFIED' WHERE id=?", (r["id"],))
+        con.commit()
+        print(f"🚨 Sent urgent recruiter response alert for {len(rows)} message(s).")
+        return len(rows)
+    except Exception as e:
+        print(f"Recruiter response alert skipped: {e}")
+        return 0
+
+
 if __name__ == "__main__":
     notify_fresh_matches()

@@ -28,6 +28,10 @@ MNC_BRAND_HINTS = (
     "mphasis", "coforge", "zoho", "freshworks", "browserstack", "postman",
     "razorpay", "zerodha", "flipkart", "swiggy", "zomato", "phonepe",
     "groww", "confluent", "hashicorp", "grafana", "docker",
+    "microsoft", "nvidia", "ericsson", "nokia", "amdocs", "hp", "dell",
+    "samsung", "sony", "snowflake", "canva", "hubspot", "revolut",
+    "spotify", "booking.com", "jio", "tata", "reliance", "mercedes",
+    "apple", "meta", "ibm", "github",
 )
 
 SKILL_CATALOG = [
@@ -151,7 +155,7 @@ def analyze_skill_match(title: str, description: str, profile: dict | None = Non
 # Word-boundary rules so "intern" never matches "internal" or "international".
 TECH_ROLE_RE = re.compile(
     r"\b("
-    r"software|backend|back-end|java|python|spring|full[- ]?stack|"
+    r"software|backend|back-end|java|python|spring|full[- ]?stack|web|"
     r"platform|infrastructure|api|cloud|devops|distributed|systems|swe|sde|amts"
     r")\b",
     re.IGNORECASE,

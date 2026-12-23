@@ -3,6 +3,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import re
 from urllib.parse import urljoin
 from groq import Groq
 from playwright.async_api import async_playwright
@@ -687,6 +688,7 @@ async def submit_one(job):
     con = get_db()
     attempt = (job["attempt"] or 0) + 1
     print(f"\n🌐 Opening browser for {job['company']} ({job['title']}) [attempt {attempt}]...")
+    update_status(con, job["job_id"], "IN_PROGRESS", attempt=attempt, event_note="Browser auto-apply started", event_source="submit_universal")
 
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     Path("screenshots").mkdir(exist_ok=True)
@@ -845,16 +847,21 @@ async def submit_one(job):
                         return
 
                 lower_content = (await page.content()).lower()
+                plain_content = re.sub(r"<[^>]+>", " ", lower_content)
                 success_phrases = (
                     "thank you for applying",
-                    "thank you",
+                    "thanks for applying",
                     "application has been submitted",
                     "application submitted",
                     "received your application",
                     "we have received your application",
+                    "your application has been received",
+                    "application confirmation",
                 )
-                if any(phrase in lower_content for phrase in success_phrases):
-                    print("  ✅ Submitted successfully!")
+                if any(phrase in plain_content for phrase in success_phrases):
+                    tid_m = re.search(r"(?:confirmation|reference|application|tracking)\s*(?:id|number|#|code)\s*[:#-]?\s*([a-z0-9-]{5,24})", plain_content, re.I)
+                    tracking_note = f"Verified submission (Tracking ID: {tid_m.group(1).upper()})" if tid_m else "Verified confirmation page"
+                    print(f"  ✅ {tracking_note}!")
                     await page.screenshot(path=f"{shot_path}_submitted.png", full_page=True)
                     update_status(
                         con,
@@ -862,6 +869,9 @@ async def submit_one(job):
                         "SUBMITTED",
                         attempt=attempt,
                         screenshot_path=f"{shot_path}_submitted.png",
+                        rationale=tracking_note,
+                        event_note=tracking_note,
+                        event_source="submit_universal",
                     )
                 elif await page.locator("iframe[src*='hcaptcha'], iframe[title*='hCaptcha'], iframe[src*='recaptcha']").count() > 0:
                     print("  🛑 CAPTCHA challenge detected; marking NEEDS_MANUAL_CAPTCHA.")

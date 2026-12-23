@@ -246,6 +246,17 @@ def _domain_resolves(domain: str) -> bool:
     return _MX_CACHE[dom]
 
 
+def _is_opted_out(con, email: str, domain: str) -> bool:
+    try:
+        row = con.execute(
+            "SELECT 1 FROM email_optouts WHERE pattern=? OR pattern=? LIMIT 1",
+            ((email or "").strip().lower(), (domain or "").strip().lower()),
+        ).fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
 def _queue_contact(
     con,
     email: str,
@@ -258,6 +269,8 @@ def _queue_contact(
     if "@" not in em:
         return 0
     domain = em.split("@", 1)[1]
+    if _is_opted_out(con, em, domain):
+        return 0
     comp = fix_mojibake(company or domain.split(".")[0].title()).strip()
     if not _is_relevant_cold_company(comp, domain):
         return 0
@@ -723,6 +736,8 @@ def discover_hr_contacts(con=None) -> int:
         comp = row["company"] or ""
         dom = row["domain"] or ""
         src = row["source"] or ""
+        if _is_opted_out(con, em, dom):
+            continue
         if not _is_valid_hr_email(em, require_hr_keyword=False):
             con.execute(
                 "UPDATE cold_emails SET status='SKIPPED', error_msg='Filtered regional/auto-responder/invalid HR inbox' WHERE id=?",
@@ -974,6 +989,8 @@ def _select_due_followups(con, limit: int = 1) -> list:
         dom = (r["domain"] or "").strip().lower()
         if dom in bad_domains or comp.lower() in skip_companies:
             continue
+        if _is_opted_out(con, em, dom):
+            continue
         if not _is_valid_hr_email(em, require_hr_keyword=False):
             continue
         if not _is_relevant_cold_company(comp, dom):
@@ -1044,6 +1061,11 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
             server.login(gmail_user, gmail_pass)
             for row in batch:
                 to_email = (row["email"] or "").strip()
+                dom = to_email.split("@", 1)[1].lower() if "@" in to_email else ""
+                if _is_opted_out(con, to_email, dom):
+                    con.execute("UPDATE cold_emails SET status='SKIPPED', error_msg='Opt-out suppression list' WHERE id=?", (row["id"],))
+                    con.commit()
+                    continue
                 company = row["company"] or "Company"
                 role_focus = row["role_focus"] or "Software / Backend Engineering"
                 subject = row["subject"] or ""
@@ -1084,6 +1106,11 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
 
             for frow in due_followups:
                 to_email = (frow["email"] or "").strip()
+                dom = to_email.split("@", 1)[1].lower() if "@" in to_email else ""
+                if _is_opted_out(con, to_email, dom):
+                    con.execute("UPDATE cold_emails SET status='SKIPPED', error_msg='Opt-out suppression list' WHERE id=?", (frow["id"],))
+                    con.commit()
+                    continue
                 company = frow["company"] or "Company"
                 role_focus = frow["role_focus"] or ""
                 subject, body = draft_followup_email(company, frow["subject"] or "", role_focus, profile)

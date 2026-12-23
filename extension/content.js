@@ -84,6 +84,13 @@
     return null;
   }
 
+  function isAlreadySubmittedUrl(data) {
+    if (!data || !Array.isArray(data.submitted_urls)) return false;
+    const cur = normalizeUrl(window.location.href);
+    const curNoQ = cur.split("?")[0];
+    return data.submitted_urls.some((su) => su && (cur === su || curNoQ === su.split("?")[0] || (su.length > 22 && cur.startsWith(su))));
+  }
+
   function isJobOrFormPage(data) {
     const host = window.location.hostname.toLowerCase();
     const href = window.location.href.toLowerCase();
@@ -680,10 +687,21 @@
     }
 
     setTimeout(() => {
+      const missingReq = [];
+      for (const el of document.querySelectorAll("input[required], textarea[required], select[required], input[aria-required='true']")) {
+        if (!isVisible(el) || (hostEl && hostEl.contains(el))) continue;
+        const tp = (el.type || "").toLowerCase();
+        if (["hidden", "submit", "button"].includes(tp)) continue;
+        if (tp === "file" ? !el.files?.length : !(el.value || "").trim()) {
+          const lbl = getFieldLabel(el).replace(/\*/g, "").trim();
+          if (lbl && missingReq.length < 4) missingReq.push(lbl.slice(0, 28));
+        }
+      }
       const msg = [];
       if (totalFilledThisRun > 0) msg.push(`Filled ${totalFilledThisRun} fields`);
       if (totalResumesThisRun > 0) msg.push("Resume PDF attached");
-      updateDrawerStatus(msg.length ? `${msg.join(" · ")}. Review & complete remaining fields.` : "Ready — review fields and fill any personal scores yourself.");
+      if (missingReq.length) msg.push(`Unsupported/required left: ${missingReq.join(", ")}`);
+      updateDrawerStatus(msg.length ? `${msg.join(" · ")}. Review before submitting.` : "Ready — review fields and fill any personal scores yourself.");
     }, 550);
   }
 
@@ -730,6 +748,11 @@
       : "";
     const coverText = lastMatchedJob?.cover_letter || PROFILE.defaultCoverLetter;
 
+    const alreadyDone = isAlreadySubmittedUrl(cachedJobsData);
+    const defaultStatusMsg = alreadyDone
+      ? "⚠️ Already marked SUBMITTED / IN-PROCESS in DB — avoid duplicate apply."
+      : "Click Fill to complete form & attach PDF.";
+
     shadow.innerHTML = `
       <style>
         .ja-wrap { display:flex; flex-direction:column; align-items:flex-end; gap:10px; }
@@ -772,7 +795,7 @@
           </div>
           <div class="ja-job" id="ja-job-title"></div>
           ${metaLine || skillsLine ? `<div class="ja-tags">${metaLine}${metaLine && skillsLine ? "<br/>" : ""}${skillsLine}</div>` : ""}
-          <div class="ja-status" id="ja-status">Click Fill to complete form & attach PDF.</div>
+          <div class="ja-status" id="ja-status">${defaultStatusMsg}</div>
           <button class="ja-primary" id="ja-fill-btn">Fill Form & Attach Resume</button>
           <div class="ja-grid">
             <button class="ja-copy" id="cp-email">Copy Email</button>

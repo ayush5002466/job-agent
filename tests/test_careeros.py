@@ -1,0 +1,127 @@
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import types
+import unittest
+
+# Ensure optional cloud runtime dependencies don't block offline unit tests
+for mod_name in ("groq", "playwright", "playwright.sync_api", "playwright.async_api"):
+    if mod_name not in sys.modules:
+        m = types.ModuleType(mod_name)
+        m.Groq = object
+        m.sync_playwright = object
+        m.async_playwright = object
+        sys.modules[mod_name] = m
+
+if "yaml" not in sys.modules:
+    ym = types.ModuleType("yaml")
+    ym.safe_load = lambda s: {
+        "name": "Ayush Saraswat",
+        "phone": "+919555171241",
+        "links": {
+            "github": "https://github.com/ayush5002466",
+            "portfolio": "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/",
+        },
+    }
+    sys.modules["yaml"] = ym
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import db
+import cold_outreach
+import job_utils
+import knowledge
+import score
+import worker
+
+
+class CareerOSTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.tmp_db = Path(self.tmp_dir.name) / "test.db"
+        self.orig_db = db.DB
+        db.DB = self.tmp_db
+        self.con = db.get_db()
+
+    def tearDown(self):
+        self.con.close()
+        db.DB = self.orig_db
+        self.tmp_dir.cleanup()
+
+    def test_company_registry_valid(self):
+        reg = json.loads((ROOT / "companies_registry.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(reg.get("eightfold", [])), 6)
+        self.assertGreaterEqual(len(reg.get("workday", [])), 6)
+        self.assertGreaterEqual(len(reg.get("greenhouse", [])), 35)
+        self.assertGreaterEqual(len(reg.get("ashby", [])), 65)
+
+    def test_web_developer_and_expiry_rules(self):
+        self.assertTrue(job_utils.is_relevant_title("Web Developer Intern"))
+        self.assertTrue(job_utils.is_relevant_title("Java Backend Developer Intern"))
+        self.assertFalse(job_utils.is_relevant_title("Senior Staff Software Engineer"))
+        self.assertEqual(job_utils.extract_job_age_days("[Posted: Today] Java"), 0)
+        self.assertTrue(job_utils.is_job_expired("[Posted: 22 days ago] Role"))
+        self.assertFalse(job_utils.is_job_expired("[Posted: Today] Role"))
+
+    def test_scoring_24h_strike_and_expiry(self):
+        fresh = score._score_job_rules(
+            "Web Developer Intern",
+            "[Posted: Today] Java 21 Spring Boot PostgreSQL Docker",
+            company="Microsoft",
+        )
+        self.assertEqual(fresh[0], "SCORED")
+        self.assertGreaterEqual(fresh[1], 95)
+        self.assertIn("[FIRST-24H]", fresh[2])
+        expired = score._score_job_rules(
+            "Software Engineer Intern",
+            "[Posted: 30+ days ago] Java 21",
+            company="Microsoft",
+        )
+        self.assertEqual(expired[0], "REJECTED")
+
+    def test_optout_blocks_queue_and_followup(self):
+        cold_outreach._ensure_tables(self.con)
+        cold_outreach._domain_resolves = lambda d: True
+        self.con.execute("INSERT INTO email_optouts (pattern, reason) VALUES ('noemail.com', 'optout')")
+        self.con.commit()
+        added = cold_outreach._queue_contact(
+            self.con, "hr@noemail.com", "NoEmail", "Backend", "Manual", ""
+        )
+        self.assertEqual(added, 0)
+        self.assertTrue(cold_outreach._is_valid_hr_email("hiring@acme.io", require_hr_keyword=True))
+
+    def test_11_class_gmail_classifier(self):
+        cases = [
+            ("mailer-daemon@google.com", "Delivery Failure", "550 5.1.1 address not found", "HARD_BOUNCE"),
+            ("hr@co.com", "Re: Outreach", "Please unsubscribe me and do not email again", "UNSUBSCRIBE_OPTOUT"),
+            ("recruiter@co.com", "Interview Invitation", "Let us schedule an interview this week", "INTERVIEW_INVITE"),
+            ("ta@co.com", "Coding Test", "Complete your HackerRank online assessment", "ASSESSMENT_INVITE"),
+            ("eng@co.com", "Referral", "I am happy to refer you for the role", "REFERRAL_OFFERED"),
+            ("no-reply@co.com", "Application Received", "Thank you for applying to Co", "APPLICATION_ACKNOWLEDGEMENT"),
+            ("no-reply@co.com", "Ticket Created", "Zendesk request receipt", "AUTOMATED_RESPONSE"),
+            ("careers@co.com", "Application Update", "Unfortunately not moving forward", "REJECTION"),
+            ("hr@co.com", "Question", "Could you share your expected graduation date?", "INFO_REQUESTED"),
+            ("hr@co.com", "Next Steps", "Your resume looks strong, let's speak with you", "POSITIVE_RECRUITER_RESPONSE"),
+        ]
+        for s, subj, body, exp in cases:
+            self.assertEqual(knowledge._classify_gmail_message(s, subj, body), exp)
+
+    def test_lifecycle_event_and_crash_recovery(self):
+        self.con.execute(
+            """INSERT INTO applications (job_id, company, title, url, status, updated_at)
+               VALUES ('j1', 'Microsoft', 'Software Engineer Intern', 'https://apply.careers.microsoft.com/1', 'IN_PROGRESS', datetime('now', '-2 hours'))"""
+        )
+        self.con.commit()
+        worker.rescue_stranded_jobs()
+        row = self.con.execute("SELECT status FROM applications WHERE job_id='j1'").fetchone()
+        self.assertEqual(row["status"], "AWAITING_APPROVAL")
+        db.update_status(self.con, "j1", "SUBMITTED", event_note="Confirmed", event_source="test")
+        ev = self.con.execute("SELECT stage, note FROM application_events WHERE job_id='j1'").fetchone()
+        self.assertEqual(ev["stage"], "SUBMITTED")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

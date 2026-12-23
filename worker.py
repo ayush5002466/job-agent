@@ -437,8 +437,17 @@ def sync_manual_overrides():
 
 
 def rescue_stranded_jobs():
-    """Move eligible jobs out of UNSUPPORTED_FORM / UNKNOWN / FAILED_SUBMIT / FAILED_OTP into APPLY_ON_SITE or retry Stripe/Robinhood."""
+    """Recover stale IN_PROGRESS jobs (>45m crash recovery) and move UNSUPPORTED_FORM/UNKNOWN/FAILED into APPLY_ON_SITE."""
     con = get_db()
+    stale = con.execute(
+        """UPDATE applications
+           SET status='AWAITING_APPROVAL', updated_at=CURRENT_TIMESTAMP
+           WHERE status='IN_PROGRESS' AND updated_at < datetime('now', '-45 minutes')"""
+    )
+    if stale.rowcount:
+        con.commit()
+        print(f"🔄 Recovered {stale.rowcount} crashed IN_PROGRESS jobs back to AWAITING_APPROVAL.")
+
     rows = con.execute(
         "SELECT * FROM applications WHERE status IN ('UNSUPPORTED_FORM', 'UNKNOWN', 'FAILED_SUBMIT', 'FAILED_OTP') AND score >= 60"
     ).fetchall()
@@ -539,46 +548,94 @@ def export_extension_jobs():
         })
     out_path = Path("data/extension_jobs.json")
     out_path.parent.mkdir(exist_ok=True)
-    out_path.write_text(json.dumps({"counts": counts, "jobs": jobs_out}, ensure_ascii=False), encoding="utf-8")
+    submitted_urls = [
+        (r["url"] or "").split("#")[0].rstrip("/").lower()
+        for r in rows
+        if r["status"] in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER") and r["url"]
+    ]
+    out_path.write_text(json.dumps({"counts": counts, "jobs": jobs_out, "submitted_urls": submitted_urls[:1000]}, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":
-    print("🔄 Starting cycle...")
-    discover.discover()
-    cleanup_ineligible()
-    sync_manual_overrides()
-    try:
-        import knowledge
+    print("🔄 Starting autonomous CareerOS cycle...")
+    run_con = get_db()
+    run_cur = run_con.execute("INSERT INTO agent_runs (status) VALUES ('RUNNING')")
+    run_id = run_cur.lastrowid
+    run_con.commit()
+    errors: list[str] = []
+    submitted_before = run_con.execute("SELECT COUNT(*) FROM applications WHERE status IN ('SUBMITTED','ACKNOWLEDGED','ASSESSMENT','INTERVIEW','OFFER')").fetchone()[0]
+    sent_before = run_con.execute("SELECT COUNT(*) FROM cold_emails WHERE status='SENT'").fetchone()[0]
+    replies_learned = 0
 
-        learned = knowledge.sync_knowledge_base(poll_gmail=True)
-        print(f"🧠 Synced Knowledge Base ({learned} companies profiled).")
-    except Exception as e:
-        print(f"Knowledge sync skipped: {e}")
-    score.score_pending()
-    answer.draft_for_scored()
-    auto_approve()
-    rescue_stranded_jobs()
-    run_application_engine()
-    sync_manual_overrides()
-    rescue_stranded_jobs()
-    export_extension_jobs()
-    try:
+    def _safe_step(label, fn):
+        try:
+            return fn()
+        except Exception as exc:
+            msg = f"{label}: {str(exc)[:120]}"
+            errors.append(msg)
+            print(f"⚠️ {msg}")
+            return None
+
+    _safe_step("discover", discover.discover)
+    _safe_step("cleanup", cleanup_ineligible)
+    _safe_step("sync_overrides", sync_manual_overrides)
+
+    def _kb_step():
+        global replies_learned
+        import knowledge
+        stats = knowledge.learn_from_gmail_inbox(run_con)
+        replies_learned = int(stats.get("human_replies", 0) + stats.get("interviews", 0) + stats.get("assessments", 0))
+        learned = knowledge.sync_knowledge_base(poll_gmail=False)
+        print(f"🧠 Synced Knowledge Base ({learned} companies profiled; Gmail replies={replies_learned}).")
+
+    _safe_step("knowledge_pre", _kb_step)
+    _safe_step("score", score.score_pending)
+    _safe_step("answer", answer.draft_for_scored)
+    _safe_step("auto_approve", auto_approve)
+    _safe_step("rescue_pre", rescue_stranded_jobs)
+    _safe_step("submit_engine", run_application_engine)
+    _safe_step("sync_post", sync_manual_overrides)
+    _safe_step("rescue_post", rescue_stranded_jobs)
+    _safe_step("export_ext", export_extension_jobs)
+
+    def _notify_step():
         import notify
-
         notify.notify_fresh_matches()
-    except Exception as e:
-        print(f"Alert email skipped: {e}")
-    try:
+        notify.notify_recruiter_responses(run_con)
+
+    _safe_step("notify", _notify_step)
+
+    def _outreach_step():
         import cold_outreach
-
         cold_outreach.run_cold_outreach()
-    except Exception as e:
-        print(f"Cold outreach skipped: {e}")
-    try:
-        import knowledge
 
+    _safe_step("cold_outreach", _outreach_step)
+
+    def _kb_post():
+        import knowledge
         knowledge.sync_knowledge_base(poll_gmail=False)
         knowledge.generate_strategic_brief(con=get_db())
-    except Exception as e:
-        print(f"Post-run knowledge update skipped: {e}")
-    print("🏁 Done.")
+
+    _safe_step("knowledge_post", _kb_post)
+
+    # Record final telemetry into agent_runs
+    submitted_after = run_con.execute("SELECT COUNT(*) FROM applications WHERE status IN ('SUBMITTED','ACKNOWLEDGED','ASSESSMENT','INTERVIEW','OFFER')").fetchone()[0]
+    sent_after = run_con.execute("SELECT COUNT(*) FROM cold_emails WHERE status='SENT'").fetchone()[0]
+    new_24h = run_con.execute("SELECT COUNT(*) FROM applications WHERE created_at >= datetime('now', '-24 hours')").fetchone()[0]
+    new_total = run_con.execute("SELECT COALESCE(SUM(new_jobs), 0) FROM integration_health").fetchone()[0]
+    run_status = "PARTIAL" if errors else "SUCCESS"
+    run_con.execute(
+        """UPDATE agent_runs
+           SET finished_at=CURRENT_TIMESTAMP,
+               status=?,
+               new_jobs=?,
+               first_24h_jobs=?,
+               submitted_count=?,
+               emails_sent=?,
+               replies_learned=?,
+               error_summary=?
+           WHERE id=?""",
+        (run_status, int(new_total), int(new_24h), max(0, submitted_after - submitted_before), max(0, sent_after - sent_before), replies_learned, "; ".join(errors)[:400], run_id),
+    )
+    run_con.commit()
+    print(f"🏁 Done ({run_status}).")

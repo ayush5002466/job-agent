@@ -1,17 +1,66 @@
 from datetime import datetime, timezone
 import html
 import json
+from pathlib import Path
 import re
 import requests
-from db import get_db
+from db import get_db, record_event
 from job_utils import (
     clean_description,
+    extract_job_age_days,
     fix_mojibake,
     is_eligible_location,
     is_job_expired,
     is_relevant_title,
     is_suspicious_or_unpaid,
 )
+
+REGISTRY_PATH = Path("companies_registry.json")
+
+
+def _load_registry() -> dict:
+    try:
+        if REGISTRY_PATH.exists():
+            data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception as e:
+        print(f"Registry load warning: {e}")
+    return {}
+
+
+def _record_health(
+    con,
+    integration_key: str,
+    company: str,
+    adapter: str,
+    tier: str,
+    status: str,
+    live_openings: int,
+    new_jobs: int,
+    first_24h_jobs: int,
+    err: str = "",
+) -> None:
+    try:
+        con.execute(
+            """INSERT INTO integration_health (
+                   integration_key, company, adapter, tier, status,
+                   live_openings, new_jobs, first_24h_jobs, last_error, checked_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(integration_key) DO UPDATE SET
+                   company = excluded.company,
+                   adapter = excluded.adapter,
+                   tier = excluded.tier,
+                   status = excluded.status,
+                   live_openings = excluded.live_openings,
+                   new_jobs = excluded.new_jobs,
+                   first_24h_jobs = excluded.first_24h_jobs,
+                   last_error = excluded.last_error,
+                   checked_at = CURRENT_TIMESTAMP""",
+            (integration_key, company, adapter, tier, status, int(live_openings), int(new_jobs), int(first_24h_jobs), (err or "")[:250]),
+        )
+    except Exception:
+        pass
 
 GREENHOUSE_BOARDS = [
     # India & global engineering hubs
@@ -161,24 +210,34 @@ def _insert_job(
            VALUES (?, ?, ?, ?, ?, 'DISCOVERED')""",
         (job_id, company, title, url, cleaned_desc),
     )
+    if cur.rowcount:
+        record_event(con, job_id, "DISCOVERED", f"Discovered at {company} ({location or 'Remote'})", source="discover")
     return cur.rowcount
 
 
 def discover_greenhouse(con) -> int:
     """Fetch matching India/remote jobs from public Greenhouse JSON boards."""
+    reg = _load_registry()
+    boards = [(b["slug"], b["company"], b.get("tier", "enterprise")) for b in reg.get("greenhouse", [])] or [
+        (t, c, "enterprise") for t, c in GREENHOUSE_BOARDS
+    ]
     new = 0
-    for token, company in GREENHOUSE_BOARDS:
+    for token, company, tier in boards:
         api_url = f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
         try:
-            r = requests.get(api_url, timeout=10)
+            r = requests.get(api_url, timeout=12)
             if r.status_code != 200:
+                _record_health(con, f"gh:{token}", company, "greenhouse", tier, "ERROR", 0, 0, 0, f"HTTP {r.status_code}")
                 continue
-            for j in r.json().get("jobs", []):
+            jobs_list = r.json().get("jobs", [])
+            comp_new = 0
+            comp_24h = 0
+            for j in jobs_list:
                 loc_name = (j.get("location") or {}).get("name", "")
                 posted = (j.get("updated_at") or j.get("first_published") or "")[:10]
                 posted_prefix = f"[Posted: {posted}] " if posted else ""
                 raw_desc = posted_prefix + html.unescape(j.get("content", "") or "")
-                new += _insert_job(
+                ins = _insert_job(
                     con,
                     f"gh_{token}_{j.get('id')}",
                     company,
@@ -187,28 +246,44 @@ def discover_greenhouse(con) -> int:
                     raw_desc,
                     location=loc_name,
                 )
+                if ins:
+                    comp_new += ins
+                    age = extract_job_age_days(raw_desc)
+                    if age is not None and age <= 1:
+                        comp_24h += 1
+            _record_health(con, f"gh:{token}", company, "greenhouse", tier, "OK", len(jobs_list), comp_new, comp_24h)
+            new += comp_new
         except Exception as e:
+            _record_health(con, f"gh:{token}", company, "greenhouse", tier, "ERROR", 0, 0, 0, str(e))
             print(f"Greenhouse ({token}) skipped: {e}")
     return new
 
 
 def discover_ashby(con) -> int:
     """Fetch matching India/remote jobs from public Ashby job board APIs."""
+    reg = _load_registry()
+    boards = [(b["slug"], b["company"], b.get("tier", "high_growth")) for b in reg.get("ashby", [])] or [
+        (t, c, "high_growth") for t, c in ASHBY_BOARDS
+    ]
     new = 0
-    for token, company in ASHBY_BOARDS:
+    for token, company, tier in boards:
         api_url = f"https://api.ashbyhq.com/posting-api/job-board/{token}"
         try:
             r = requests.get(api_url, timeout=10)
             if r.status_code != 200:
+                _record_health(con, f"ashby:{token}", company, "ashby", tier, "ERROR", 0, 0, 0, f"HTTP {r.status_code}")
                 continue
-            for j in r.json().get("jobs", []):
+            jobs_list = r.json().get("jobs", [])
+            comp_new = 0
+            comp_24h = 0
+            for j in jobs_list:
                 url = j.get("applyUrl") or j.get("jobUrl") or ""
                 posted = (j.get("publishedAt") or "")[:10]
                 prefix = f"[Posted: {posted}] " if posted else ""
                 desc = prefix + (j.get("descriptionPlain") or j.get("descriptionHtml") or "")
                 loc = str(j.get("location") or "")
                 is_remote = bool(j.get("isRemote"))
-                new += _insert_job(
+                ins = _insert_job(
                     con,
                     f"ashby_{token}_{j.get('id')}",
                     company,
@@ -218,7 +293,15 @@ def discover_ashby(con) -> int:
                     location=loc,
                     is_remote=is_remote,
                 )
+                if ins:
+                    comp_new += ins
+                    age = extract_job_age_days(desc)
+                    if age is not None and age <= 1:
+                        comp_24h += 1
+            _record_health(con, f"ashby:{token}", company, "ashby", tier, "OK", len(jobs_list), comp_new, comp_24h)
+            new += comp_new
         except Exception as e:
+            _record_health(con, f"ashby:{token}", company, "ashby", tier, "ERROR", 0, 0, 0, str(e))
             print(f"Ashby ({token}) skipped: {e}")
     return new
 
@@ -534,20 +617,161 @@ def discover_jobicy(con) -> int:
     return new
 
 
-def discover_smartrecruiters(con) -> int:
-    """Fetch India/remote engineering jobs from SmartRecruiters public API."""
+def discover_eightfold(con) -> int:
+    """Fetch live India/remote engineering jobs from verified Eightfold PCSX portals (Microsoft, NVIDIA, Qualcomm, PayPal, Ericsson, Amdocs)."""
+    reg = _load_registry()
+    portals = reg.get("eightfold") or []
     new = 0
-    companies = ["BoschGroup", "Wise", "Experian", "WesternDigital", "PublicisSapient", "ServiceNow"]
-    for company in companies:
+    browser_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json",
+    }
+    for p in portals:
+        comp = p.get("company", "")
+        dom = p.get("domain", "")
+        base_url = p.get("base_url", "")
+        url_prefix = (p.get("job_url_prefix") or "").rstrip("/")
+        tier = p.get("tier", "big_mnc")
+        if not comp or not base_url:
+            continue
+        live_tot = 0
+        comp_new = 0
+        comp_24h = 0
+        seen_ids = set()
+        err_msg = ""
+        for q in ("software", "intern"):
+            try:
+                r = requests.get(
+                    base_url,
+                    params={"domain": dom, "query": q, "location": "India", "start": 0, "num": 25},
+                    headers=browser_headers,
+                    timeout=12,
+                )
+                if r.status_code == 429:
+                    import time as _t
+                    _t.sleep(2.5)
+                    r = requests.get(
+                        base_url,
+                        params={"domain": dom, "query": q, "location": "India", "start": 0, "num": 25},
+                        headers=browser_headers,
+                        timeout=12,
+                    )
+                if r.status_code != 200:
+                    err_msg = f"HTTP {r.status_code}"
+                    continue
+                data = r.json().get("data") or {}
+                live_tot = max(live_tot, int(data.get("count") or 0))
+                for pos in data.get("positions") or []:
+                    pid = str(pos.get("id") or pos.get("displayJobId") or "").strip()
+                    if not pid or pid in seen_ids:
+                        continue
+                    seen_ids.add(pid)
+                    title = (pos.get("name") or "").strip()
+                    locs = pos.get("locations") or []
+                    loc = str(locs[0] if locs else "India").strip()
+                    pos_url = (pos.get("positionUrl") or f"/careers/job/{pid}").strip()
+                    full_url = f"{url_prefix}{pos_url}" if pos_url.startswith("/") else pos_url
+                    posted_ts = pos.get("postedTs") or pos.get("creationTs")
+                    posted_str = ""
+                    if isinstance(posted_ts, (int, float)) and posted_ts > 0:
+                        posted_str = datetime.fromtimestamp(posted_ts, timezone.utc).strftime("%Y-%m-%d")
+                    prefix = f"[Posted: {posted_str}] " if posted_str else ""
+                    dept = pos.get("department") or "Engineering"
+                    desc = f"{prefix}{comp} {dept} role in {loc}: {title}."
+                    ins = _insert_job(
+                        con,
+                        f"ef_{dom.split('.')[0]}_{pid}",
+                        comp,
+                        title,
+                        full_url,
+                        desc,
+                        location=loc,
+                        is_remote=("remote" in str(pos.get("locationFlexibility") or "").lower()),
+                    )
+                    if ins:
+                        comp_new += ins
+                        age = extract_job_age_days(desc)
+                        if age is not None and age <= 1:
+                            comp_24h += 1
+            except Exception as e:
+                err_msg = str(e)
+        status = "OK" if live_tot > 0 or not err_msg else "ERROR"
+        _record_health(con, f"ef:{dom}", comp, "eightfold", tier, status, live_tot, comp_new, comp_24h, err_msg)
+        new += comp_new
+    return new
+
+
+def discover_google_careers(con) -> int:
+    """Fetch public India software/intern listings from Google Careers search HTML."""
+    new = 0
+    browser_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36"}
+    total_found = 0
+    comp_24h = 0
+    err_msg = ""
+    seen = set()
+    for q in ("software engineer", "software intern"):
         try:
             r = requests.get(
-                f"https://api.smartrecruiters.com/v1/companies/{company}/postings?limit=50",
+                "https://www.google.com/about/careers/applications/jobs/results/",
+                params={"location": "India", "q": q},
+                headers=browser_headers,
+                timeout=12,
+            )
+            if r.status_code != 200:
+                err_msg = f"HTTP {r.status_code}"
+                continue
+            pairs = re.findall(r'\["(\d{15,25})","([^"]{8,140})"', r.text)
+            total_found = max(total_found, len(pairs))
+            for gid, raw_title in pairs[:30]:
+                if gid in seen:
+                    continue
+                seen.add(gid)
+                title = html.unescape(raw_title).strip()
+                job_url = f"https://www.google.com/about/careers/applications/jobs/results/{gid}"
+                new += _insert_job(
+                    con,
+                    f"google_{gid}",
+                    "Google",
+                    title,
+                    job_url,
+                    f"[Posted: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}] Google India opening: {title}.",
+                    location="India",
+                )
+        except Exception as e:
+            err_msg = str(e)
+    _record_health(con, "google:careers", "Google", "google_careers", "big_mnc", "OK" if total_found or not err_msg else "ERROR", total_found, new, comp_24h, err_msg)
+    return new
+
+
+def discover_smartrecruiters(con) -> int:
+    """Fetch India/remote engineering jobs from SmartRecruiters public API using company registry."""
+    reg = _load_registry()
+    companies = reg.get("smartrecruiters") or [
+        {"slug": c, "company": c, "tier": "big_mnc"}
+        for c in ("BoschGroup", "Wise", "Experian", "WesternDigital", "Continental", "PublicisSapient", "ServiceNow")
+    ]
+    new = 0
+    for item in companies:
+        slug = item["slug"]
+        comp_name = item.get("company") or slug
+        tier = item.get("tier", "big_mnc")
+        try:
+            r = requests.get(
+                f"https://api.smartrecruiters.com/v1/companies/{slug}/postings",
+                params={"limit": 50, "country": "in"},
                 headers=HEADERS,
                 timeout=12,
             )
             if r.status_code != 200:
+                _record_health(con, f"sr:{slug}", comp_name, "smartrecruiters", tier, "ERROR", 0, 0, 0, f"HTTP {r.status_code}")
                 continue
-            for j in r.json().get("content", []):
+            items = r.json().get("content", [])
+            comp_new = 0
+            comp_24h = 0
+            for j in items:
                 loc_obj = j.get("location") or {}
                 country = (loc_obj.get("country") or "").lower()
                 is_remote = bool(loc_obj.get("remote"))
@@ -557,19 +781,30 @@ def discover_smartrecruiters(con) -> int:
                 pid = j.get("id")
                 if not pid:
                     continue
-                apply_url = f"https://jobs.smartrecruiters.com/{company}/{pid}"
-                new += _insert_job(
+                posted = (j.get("releasedDate") or "")[:10]
+                prefix = f"[Posted: {posted}] " if posted else ""
+                apply_url = f"https://jobs.smartrecruiters.com/{slug}/{pid}"
+                desc = f"{prefix}SmartRecruiters posting at {comp_name} ({full_loc})."
+                ins = _insert_job(
                     con,
-                    f"sr_{company.lower()}_{pid}",
-                    company,
+                    f"sr_{slug.lower()}_{pid}",
+                    comp_name,
                     j.get("name", ""),
                     apply_url,
-                    f"SmartRecruiters posting at {company} ({full_loc}).",
+                    desc,
                     location=full_loc,
                     is_remote=is_remote,
                 )
+                if ins:
+                    comp_new += ins
+                    age = extract_job_age_days(desc)
+                    if age is not None and age <= 1:
+                        comp_24h += 1
+            _record_health(con, f"sr:{slug}", comp_name, "smartrecruiters", tier, "OK", len(items), comp_new, comp_24h)
+            new += comp_new
         except Exception as e:
-            print(f"SmartRecruiters ({company}) skipped: {e}")
+            _record_health(con, f"sr:{slug}", comp_name, "smartrecruiters", tier, "ERROR", 0, 0, 0, str(e))
+            print(f"SmartRecruiters ({slug}) skipped: {e}")
     return new
 
 
@@ -832,6 +1067,10 @@ def discover_mnc_careers(con) -> int:
         {"base_query": "", "country": "IND", "category[]": "software-development", "sort": "recent", "result_limit": 30},
         {"base_query": "intern", "country": "IND", "sort": "recent", "result_limit": 20},
     ]
+    amz_tot = 0
+    amz_new = 0
+    amz_24h = 0
+    amz_err = ""
     for params in amazon_queries:
         try:
             r = requests.get(
@@ -841,8 +1080,11 @@ def discover_mnc_careers(con) -> int:
                 timeout=15,
             )
             if r.status_code != 200:
+                amz_err = f"HTTP {r.status_code}"
                 continue
-            for j in r.json().get("jobs", []):
+            jobs_list = r.json().get("jobs", [])
+            amz_tot += len(jobs_list)
+            for j in jobs_list:
                 jid = j.get("id_icims") or j.get("id")
                 title = (j.get("title") or "").strip()
                 job_path = (j.get("job_path") or "").strip()
@@ -856,107 +1098,145 @@ def discover_mnc_careers(con) -> int:
                     f"{j.get('description_short') or j.get('description') or ''} "
                     f"{j.get('basic_qualifications') or ''}"
                 ).strip()
-                new += _insert_job(
+                full_desc = prefix + (raw_desc or f"Amazon India role: {title} ({loc}).")
+                ins = _insert_job(
                     con,
                     f"amz_{jid}",
                     "Amazon",
                     title,
                     url.split("?")[0],
-                    prefix + (raw_desc or f"Amazon India role: {title} ({loc})."),
+                    full_desc,
                     location=loc,
                 )
+                if ins:
+                    amz_new += ins
+                    age = extract_job_age_days(full_desc)
+                    if age is not None and age <= 1:
+                        amz_24h += 1
         except Exception as e:
+            amz_err = str(e)
             print(f"Amazon MNC discovery skipped: {e}")
+    _record_health(con, "amazon:jobs", "Amazon", "amazon_jobs", "big_mnc", "OK" if amz_tot or not amz_err else "ERROR", amz_tot, amz_new, amz_24h, amz_err)
+    new += amz_new
 
-    # 2. Oracle Cloud HCM Careers India
-    for kw in ("software", "intern"):
-        try:
-            r = requests.get(
-                "https://eeho.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitions",
-                params={
-                    "onlyData": "true",
-                    "expand": "requisitionList.secondaryLocations",
-                    "finder": f"findReqs;siteNumber=CX_45001,limit=25,keyword={kw},locationId=300000000106947",
-                },
-                headers=browser_headers,
-                timeout=15,
-            )
-            if r.status_code != 200:
-                continue
-            reqs = ((r.json().get("items") or [{}])[0]).get("requisitionList") or []
-            for q in reqs:
-                qid = str(q.get("Id") or "").strip()
-                title = (q.get("Title") or "").strip()
-                if not qid or not title:
-                    continue
-                loc = (q.get("PrimaryLocation") or "India").strip()
-                posted = (q.get("PostedDate") or "")[:10]
-                prefix = f"[Posted: {posted}] " if posted else ""
-                desc = (q.get("ShortDescriptionStr") or f"Oracle India role: {title} ({loc}).").strip()
-                new += _insert_job(
-                    con,
-                    f"oracle_{qid}",
-                    "Oracle",
-                    title,
-                    f"https://careers.oracle.com/en/sites/jobsearch/job/{qid}",
-                    prefix + desc,
-                    location=loc,
+    # 2. Oracle Cloud HCM Careers (Oracle, Nokia from registry)
+    reg = _load_registry()
+    oracle_portals = reg.get("oracle_hcm") or [
+        {
+            "slug": "oracle",
+            "company": "Oracle",
+            "api_url": "https://eeho.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitions",
+            "site_number": "CX_45001",
+            "location_id": "300000000106947",
+            "job_url_prefix": "https://careers.oracle.com/en/sites/jobsearch/job/",
+            "tier": "big_mnc",
+        }
+    ]
+    for op in oracle_portals:
+        op_slug = op["slug"]
+        op_comp = op["company"]
+        op_api = op["api_url"]
+        site_num = op["site_number"]
+        loc_id = op.get("location_id", "")
+        url_pref = op["job_url_prefix"]
+        tier = op.get("tier", "big_mnc")
+        op_tot = 0
+        op_new = 0
+        op_24h = 0
+        op_err = ""
+        for kw in ("software", "intern"):
+            try:
+                loc_clause = f",locationId={loc_id}" if loc_id else ""
+                r = requests.get(
+                    op_api,
+                    params={
+                        "onlyData": "true",
+                        "expand": "requisitionList.secondaryLocations",
+                        "finder": f"findReqs;siteNumber={site_num},limit=25,keyword={kw}{loc_clause}",
+                    },
+                    headers=browser_headers,
+                    timeout=15,
                 )
-        except Exception as e:
-            print(f"Oracle MNC discovery ({kw}) skipped: {e}")
+                if r.status_code != 200:
+                    op_err = f"HTTP {r.status_code}"
+                    continue
+                reqs = ((r.json().get("items") or [{}])[0]).get("requisitionList") or []
+                op_tot += len(reqs)
+                for q in reqs:
+                    qid = str(q.get("Id") or "").strip()
+                    title = (q.get("Title") or "").strip()
+                    if not qid or not title:
+                        continue
+                    loc = (q.get("PrimaryLocation") or ("India" if loc_id else "")).strip()
+                    posted = (q.get("PostedDate") or "")[:10]
+                    prefix = f"[Posted: {posted}] " if posted else ""
+                    desc = (q.get("ShortDescriptionStr") or f"{op_comp} role: {title} ({loc}).").strip()
+                    full_desc = prefix + desc
+                    ins = _insert_job(
+                        con,
+                        f"{op_slug}_{qid}",
+                        op_comp,
+                        title,
+                        f"{url_pref}{qid}",
+                        full_desc,
+                        location=loc,
+                    )
+                    if ins:
+                        op_new += ins
+                        age = extract_job_age_days(full_desc)
+                        if age is not None and age <= 1:
+                            op_24h += 1
+            except Exception as e:
+                op_err = str(e)
+                print(f"{op_comp} HCM discovery ({kw}) skipped: {e}")
+        _record_health(con, f"oracle:{op_slug}", op_comp, "oracle_hcm", tier, "OK" if op_tot or not op_err else "ERROR", op_tot, op_new, op_24h, op_err)
+        new += op_new
 
-    # 3. Workday CXS Direct MNC Portals (Cisco, Salesforce, Adobe)
+    # 3. Workday CXS Direct MNC Portals from registry
     wd_headers = {**browser_headers, "Content-Type": "application/json"}
-    workday_mncs = [
-        (
-            "cisco",
-            "Cisco",
-            "https://cisco.wd5.myworkdayjobs.com/wday/cxs/cisco/Cisco_Careers/jobs",
-            "https://cisco.wd5.myworkdayjobs.com/en-US/Cisco_Careers",
-        ),
-        (
-            "salesforce",
-            "Salesforce",
-            "https://salesforce.wd12.myworkdayjobs.com/wday/cxs/salesforce/External_Career_Site/jobs",
-            "https://salesforce.wd12.myworkdayjobs.com/en-US/External_Career_Site",
-        ),
-        (
-            "adobe",
-            "Adobe",
-            "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs",
-            "https://adobe.wd5.myworkdayjobs.com/en-US/external_experienced",
-        ),
-        (
-            "mastercard",
-            "Mastercard",
-            "https://mastercard.wd1.myworkdayjobs.com/wday/cxs/mastercard/CorporateCareers/jobs",
-            "https://mastercard.wd1.myworkdayjobs.com/en-US/CorporateCareers",
-        ),
-        (
-            "barclays",
-            "Barclays",
-            "https://barclays.wd3.myworkdayjobs.com/wday/cxs/barclays/External_Career_Site_Barclays/jobs",
-            "https://barclays.wd3.myworkdayjobs.com/en-US/External_Career_Site_Barclays",
-        ),
+    workday_mncs = reg.get("workday") or [
+        {"slug": "cisco", "company": "Cisco", "api_url": "https://cisco.wd5.myworkdayjobs.com/wday/cxs/cisco/Cisco_Careers/jobs", "site_base": "https://cisco.wd5.myworkdayjobs.com/en-US/Cisco_Careers", "tier": "big_mnc"},
+        {"slug": "salesforce", "company": "Salesforce", "api_url": "https://salesforce.wd12.myworkdayjobs.com/wday/cxs/salesforce/External_Career_Site/jobs", "site_base": "https://salesforce.wd12.myworkdayjobs.com/en-US/External_Career_Site", "tier": "big_mnc"},
+        {"slug": "adobe", "company": "Adobe", "api_url": "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs", "site_base": "https://adobe.wd5.myworkdayjobs.com/en-US/external_experienced", "tier": "big_mnc"},
+        {"slug": "mastercard", "company": "Mastercard", "api_url": "https://mastercard.wd1.myworkdayjobs.com/wday/cxs/mastercard/CorporateCareers/jobs", "site_base": "https://mastercard.wd1.myworkdayjobs.com/en-US/CorporateCareers", "tier": "big_mnc"},
+        {"slug": "barclays", "company": "Barclays", "api_url": "https://barclays.wd3.myworkdayjobs.com/wday/cxs/barclays/External_Career_Site_Barclays/jobs", "site_base": "https://barclays.wd3.myworkdayjobs.com/en-US/External_Career_Site_Barclays", "tier": "big_mnc"},
+        {"slug": "hp", "company": "HP", "api_url": "https://hp.wd5.myworkdayjobs.com/wday/cxs/hp/ExternalCareerSite/jobs", "site_base": "https://hp.wd5.myworkdayjobs.com/en-US/ExternalCareerSite", "tier": "big_mnc"},
     ]
     india_city_re = re.compile(
         r"\b(india|bangalore|bengaluru|hyderabad|pune|chennai|noida|gurgaon|gurugram|mumbai)\b",
         re.IGNORECASE,
     )
-    for slug, company, api_url, site_base in workday_mncs:
+    for wd_item in workday_mncs:
+        slug, company, api_url, site_base = wd_item["slug"], wd_item["company"], wd_item["api_url"], wd_item["site_base"]
+        tier = wd_item.get("tier", "big_mnc")
         wd_detail_base = api_url.rsplit("/jobs", 1)[0]
+        wd_tot = 0
+        wd_new = 0
+        wd_24h = 0
+        wd_err = ""
         for search_q in ("India Software", "India Intern"):
             try:
-                time.sleep(0.35)
+                time.sleep(1.0)
                 r = requests.post(
                     api_url,
                     json={"limit": 20, "offset": 0, "searchText": search_q},
                     headers=wd_headers,
                     timeout=15,
                 )
+                if r.status_code == 429:
+                    time.sleep(2.5)
+                    r = requests.post(
+                        api_url,
+                        json={"limit": 20, "offset": 0, "searchText": search_q},
+                        headers=wd_headers,
+                        timeout=15,
+                    )
                 if r.status_code != 200:
+                    wd_err = f"HTTP {r.status_code}"
                     continue
-                for p in r.json().get("jobPostings", []):
+                postings = r.json().get("jobPostings", [])
+                wd_tot += len(postings)
+                for p in postings:
                     title = (p.get("title") or "").strip()
                     ext_path = (p.get("externalPath") or "").strip()
                     if not title or not ext_path.startswith("/"):
@@ -969,8 +1249,11 @@ def discover_mnc_careers(con) -> int:
                     posted_raw = (p.get("postedOn") or "").strip()
                     posted_clean = re.sub(r"^Posted\s+", "", posted_raw, flags=re.I)
                     prefix = f"[Posted: {posted_clean}] " if posted_clean else ""
+                    slug_id = re.sub(r"[^a-zA-Z0-9]+", "_", ext_path).strip("_")[-48:]
+                    jid_candidate = f"wd_{slug}_{slug_id}"
+                    already_in_db = con.execute("SELECT 1 FROM applications WHERE job_id=? LIMIT 1", (jid_candidate,)).fetchone()
                     detail_text = ""
-                    if is_relevant_title(title):
+                    if is_relevant_title(title) and not already_in_db:
                         try:
                             rd = requests.get(f"{wd_detail_base}{ext_path}", headers=browser_headers, timeout=10)
                             if rd.status_code == 200:
@@ -978,25 +1261,36 @@ def discover_mnc_careers(con) -> int:
                                 detail_text = " " + html.unescape(info.get("jobDescription") or "")[:2000]
                         except Exception:
                             pass
-                    slug_id = re.sub(r"[^a-zA-Z0-9]+", "_", ext_path).strip("_")[-48:]
-                    new += _insert_job(
+                    full_desc = f"{prefix}{company} India career opening: {title} ({loc}).{detail_text}"
+                    ins = _insert_job(
                         con,
-                        f"wd_{slug}_{slug_id}",
+                        jid_candidate,
                         company,
                         title,
                         f"{site_base}{ext_path}",
-                        f"{prefix}{company} India career opening: {title} ({loc}).{detail_text}",
+                        full_desc,
                         location=loc,
                         is_remote=("remote" in combined_loc.lower()),
                     )
+                    if ins:
+                        wd_new += ins
+                        age = extract_job_age_days(full_desc)
+                        if age is not None and age <= 1:
+                            wd_24h += 1
             except Exception as e:
+                wd_err = str(e)
                 print(f"Workday MNC ({company}) skipped: {e}")
+        _record_health(con, f"wd:{slug}", company, "workday", tier, "OK" if wd_tot or not wd_err else "ERROR", wd_tot, wd_new, wd_24h, wd_err)
+        new += wd_new
 
     # 4. Atlassian Careers India
     try:
         r = requests.get("https://www.atlassian.com/endpoint/careers/listings", headers=browser_headers, timeout=15)
         if r.status_code == 200:
-            for item in r.json():
+            items = r.json()
+            atl_new = 0
+            atl_24h = 0
+            for item in items:
                 locs = item.get("locations") or []
                 india_locs = [str(x).strip() for x in locs if "india" in str(x).lower()]
                 if not india_locs:
@@ -1008,7 +1302,7 @@ def discover_mnc_careers(con) -> int:
                     continue
                 loc_str = ", ".join(india_locs)
                 raw_desc = html.unescape(f"{item.get('overview') or ''} {item.get('qualifications') or ''}").strip()
-                new += _insert_job(
+                ins = _insert_job(
                     con,
                     f"atl_{jid}",
                     "Atlassian",
@@ -1018,151 +1312,33 @@ def discover_mnc_careers(con) -> int:
                     location=loc_str,
                     is_remote=("remote" in loc_str.lower()),
                 )
+                atl_new += ins
+            _record_health(con, "atlassian:direct", "Atlassian", "atlassian", "big_mnc", "OK", len(items), atl_new, atl_24h)
+            new += atl_new
+        else:
+            _record_health(con, "atlassian:direct", "Atlassian", "atlassian", "big_mnc", "ERROR", 0, 0, 0, f"HTTP {r.status_code}")
     except Exception as e:
+        _record_health(con, "atlassian:direct", "Atlassian", "atlassian", "big_mnc", "ERROR", 0, 0, 0, str(e))
         print(f"Atlassian MNC discovery skipped: {e}")
-
-    # 5. SmartRecruiters India-filtered MNCs (captures fresh local openings hidden behind global feeds)
-    sr_mncs = [
-        ("BoschGroup", "Bosch"),
-        ("Wise", "Wise"),
-        ("Experian", "Experian"),
-        ("WesternDigital", "Western Digital"),
-        ("Continental", "Continental"),
-        ("PublicisSapient", "Publicis Sapient"),
-        ("ServiceNow", "ServiceNow"),
-    ]
-    for company_slug, company_name in sr_mncs:
-        try:
-            r = requests.get(
-                f"https://api.smartrecruiters.com/v1/companies/{company_slug}/postings",
-                params={"limit": 30, "country": "in"},
-                headers=browser_headers,
-                timeout=12,
-            )
-            if r.status_code != 200:
-                continue
-            for p in r.json().get("content", []):
-                pid = p.get("id")
-                title = (p.get("name") or "").strip()
-                if not pid or not title:
-                    continue
-                loc_obj = p.get("location") or {}
-                city = (loc_obj.get("city") or "").strip()
-                loc = f"{city}, India" if city else "India"
-                posted = (p.get("releasedDate") or "")[:10]
-                prefix = f"[Posted: {posted}] " if posted else ""
-                new += _insert_job(
-                    con,
-                    f"sr_{pid}",
-                    company_name,
-                    title,
-                    f"https://jobs.smartrecruiters.com/{company_slug}/{pid}",
-                    f"{prefix}{company_name} India role: {title} ({loc}).",
-                    location=loc,
-                    is_remote=bool(loc_obj.get("remote")),
-                )
-        except Exception as e:
-            print(f"SmartRecruiters IN ({company_slug}) skipped: {e}")
-
-    # 6. Additional Greenhouse MNC & global tech boards
-    mnc_greenhouse_boards = [
-        ("toast", "Toast"),
-        ("purestorage", "Pure Storage"),
-        ("samsara", "Samsara"),
-        ("anthropic", "Anthropic"),
-        ("waymo", "Waymo"),
-        ("block", "Block"),
-        ("nutanix", "Nutanix"),
-        ("braze", "Braze"),
-        ("mixpanel", "Mixpanel"),
-        ("roblox", "Roblox"),
-    ]
-    for token, company in mnc_greenhouse_boards:
-        try:
-            r = requests.get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true", timeout=12)
-            if r.status_code != 200:
-                continue
-            for j in r.json().get("jobs", []):
-                loc_name = (j.get("location") or {}).get("name", "")
-                posted = (j.get("updated_at") or j.get("first_published") or "")[:10]
-                prefix = f"[Posted: {posted}] " if posted else ""
-                raw_desc = prefix + html.unescape(j.get("content", "") or "")
-                new += _insert_job(
-                    con,
-                    f"gh_{token}_{j.get('id')}",
-                    company,
-                    j.get("title", ""),
-                    j.get("absolute_url", ""),
-                    raw_desc,
-                    location=loc_name,
-                )
-        except Exception as e:
-            print(f"Greenhouse MNC ({token}) skipped: {e}")
-
-    # 7. Verified no-CAPTCHA Ashby expansion boards (direct auto-submit boost)
-    extra_ashby_boards = [
-        ("notion", "Notion"),
-        ("openai", "OpenAI"),
-        ("supabase", "Supabase"),
-        ("render", "Render"),
-        ("vanta", "Vanta"),
-        ("livekit", "LiveKit"),
-        ("coder", "Coder"),
-        ("resend", "Resend"),
-        ("replit", "Replit"),
-        ("linear", "Linear"),
-        ("posthog", "PostHog"),
-        ("deepgram", "Deepgram"),
-        ("modal", "Modal"),
-        ("sentry", "Sentry"),
-        ("motherduck", "MotherDuck"),
-        ("harvey", "Harvey"),
-        ("pika", "Pika"),
-        ("runway", "Runway"),
-    ]
-    for token, company in extra_ashby_boards:
-        try:
-            r = requests.get(f"https://api.ashbyhq.com/posting-api/job-board/{token}", timeout=10)
-            if r.status_code != 200:
-                continue
-            for j in r.json().get("jobs", []):
-                url = j.get("applyUrl") or j.get("jobUrl") or ""
-                posted = (j.get("publishedAt") or "")[:10]
-                prefix = f"[Posted: {posted}] " if posted else ""
-                desc = prefix + (j.get("descriptionPlain") or j.get("descriptionHtml") or "")
-                loc = str(j.get("location") or "")
-                posted = (j.get("publishedAt") or "")[:10]
-                prefix = f"[Posted: {posted}] " if posted else ""
-                new += _insert_job(
-                    con,
-                    f"ashby_{token}_{j.get('id')}",
-                    company,
-                    j.get("title", ""),
-                    url,
-                    prefix + desc,
-                    location=loc,
-                    is_remote=bool(j.get("isRemote")),
-                )
-        except Exception as e:
-            print(f"Ashby extra ({token}) skipped: {e}")
 
     return new
 
 
 def discover_lever(con) -> int:
-    """Fetch matching India/remote jobs from verified Lever public boards."""
+    """Fetch matching India/remote jobs from verified Lever public boards using registry."""
     from datetime import datetime, timezone
 
-    new = 0
-    lever_boards = [
-        ("veeva", "Veeva Systems"),
-        ("paytm", "Paytm"),
-        ("meesho", "Meesho"),
-        ("cred", "CRED"),
-        ("coupa", "Coupa"),
-        ("mindtickle", "Mindtickle"),
+    reg = _load_registry()
+    lever_boards = [(b["slug"], b["company"], b.get("tier", "india_tech")) for b in reg.get("lever", [])] or [
+        ("veeva", "Veeva Systems", "big_mnc"),
+        ("paytm", "Paytm", "india_tech"),
+        ("meesho", "Meesho", "india_tech"),
+        ("cred", "CRED", "india_tech"),
+        ("coupa", "Coupa", "big_mnc"),
+        ("mindtickle", "Mindtickle", "india_tech"),
     ]
-    for slug, company in lever_boards:
+    new = 0
+    for slug, company, tier in lever_boards:
         try:
             r = requests.get(
                 f"https://api.lever.co/v0/postings/{slug}",
@@ -1170,8 +1346,12 @@ def discover_lever(con) -> int:
                 timeout=12,
             )
             if r.status_code != 200 or not isinstance(r.json(), list):
+                _record_health(con, f"lever:{slug}", company, "lever", tier, "ERROR", 0, 0, 0, f"HTTP {r.status_code}")
                 continue
-            for j in r.json():
+            items = r.json()
+            comp_new = 0
+            comp_24h = 0
+            for j in items:
                 jid = j.get("id")
                 title = (j.get("text") or "").strip()
                 url = (j.get("applyUrl") or j.get("hostedUrl") or "").strip()
@@ -1186,7 +1366,7 @@ def discover_lever(con) -> int:
                 prefix = f"[Posted: {posted}] " if posted else ""
                 desc = prefix + (j.get("descriptionPlain") or j.get("description") or f"Lever role: {title} ({loc}).")
                 workplace = str(j.get("workplaceType") or "").lower()
-                new += _insert_job(
+                ins = _insert_job(
                     con,
                     f"lever_{slug}_{jid}",
                     company,
@@ -1196,33 +1376,50 @@ def discover_lever(con) -> int:
                     location=loc,
                     is_remote=(workplace == "remote" or "remote" in loc.lower()),
                 )
+                if ins:
+                    comp_new += ins
+                    age = extract_job_age_days(desc)
+                    if age is not None and age <= 1:
+                        comp_24h += 1
+            _record_health(con, f"lever:{slug}", company, "lever", tier, "OK", len(items), comp_new, comp_24h)
+            new += comp_new
         except Exception as e:
+            _record_health(con, f"lever:{slug}", company, "lever", tier, "ERROR", 0, 0, 0, str(e))
             print(f"Lever ({slug}) skipped: {e}")
     return new
 
 
 def discover():
-    print("Discovering India & remote-worldwide jobs across 18+ platforms & Big MNC feeds...")
+    print("Discovering India & remote-worldwide jobs across 100+ Big MNCs, ATS registries & job portals...")
     con = get_db()
-    counts = {
-        "MNC Careers": discover_mnc_careers(con),
-        "Greenhouse": discover_greenhouse(con),
-        "Ashby": discover_ashby(con),
-        "Lever": discover_lever(con),
-        "SmartRecruiters": discover_smartrecruiters(con),
-        "Unstop": discover_unstop(con),
-        "Internshala": discover_internshala(con),
-        "Wellfound": discover_wellfound(con),
-        "Foundit": discover_foundit(con),
-        "Cutshort": discover_cutshort(con),
-        "Freshersworld": discover_freshersworld(con),
-        "JobSpy": discover_jobspy(con),
-        "Jobicy": discover_jobicy(con),
-        "Remotive": discover_remotive(con),
-        "Arbeitnow": discover_arbeitnow(con),
-        "Himalayas": discover_himalayas(con),
-        "RemoteOK": discover_remoteok(con),
-    }
+    sources = [
+        ("Eightfold MNCs", discover_eightfold),
+        ("Google Careers", discover_google_careers),
+        ("MNC Careers", discover_mnc_careers),
+        ("Greenhouse", discover_greenhouse),
+        ("Ashby", discover_ashby),
+        ("Lever", discover_lever),
+        ("SmartRecruiters", discover_smartrecruiters),
+        ("Unstop", discover_unstop),
+        ("Internshala", discover_internshala),
+        ("Wellfound", discover_wellfound),
+        ("Foundit", discover_foundit),
+        ("Cutshort", discover_cutshort),
+        ("Freshersworld", discover_freshersworld),
+        ("JobSpy", discover_jobspy),
+        ("Jobicy", discover_jobicy),
+        ("Remotive", discover_remotive),
+        ("Arbeitnow", discover_arbeitnow),
+        ("Himalayas", discover_himalayas),
+        ("RemoteOK", discover_remoteok),
+    ]
+    counts = {}
+    for label, fn in sources:
+        try:
+            counts[label] = fn(con)
+        except Exception as exc:
+            counts[label] = 0
+            print(f"⚠️ Source {label} failed cleanly without halting pipeline: {exc}")
     con.commit()
     summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
     print(f"New jobs discovered -> {summary} (Total: {sum(counts.values())})")

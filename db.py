@@ -85,6 +85,64 @@ CREATE TABLE IF NOT EXISTS decision_log (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_decisions_created ON decision_log(created_at);
+
+CREATE TABLE IF NOT EXISTS application_events (
+    id INTEGER PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    note TEXT,
+    source TEXT DEFAULT 'system',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_appevents_job ON application_events(job_id);
+
+CREATE TABLE IF NOT EXISTS integration_health (
+    integration_key TEXT PRIMARY KEY,
+    company TEXT NOT NULL,
+    adapter TEXT NOT NULL,
+    tier TEXT DEFAULT 'enterprise',
+    status TEXT DEFAULT 'UNKNOWN',
+    live_openings INTEGER DEFAULT 0,
+    new_jobs INTEGER DEFAULT 0,
+    first_24h_jobs INTEGER DEFAULT 0,
+    last_error TEXT,
+    checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id INTEGER PRIMARY KEY,
+    started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    finished_at TIMESTAMP,
+    status TEXT DEFAULT 'RUNNING',
+    new_jobs INTEGER DEFAULT 0,
+    first_24h_jobs INTEGER DEFAULT 0,
+    submitted_count INTEGER DEFAULT 0,
+    emails_sent INTEGER DEFAULT 0,
+    replies_learned INTEGER DEFAULT 0,
+    error_summary TEXT
+);
+
+CREATE TABLE IF NOT EXISTS email_optouts (
+    pattern TEXT PRIMARY KEY,
+    reason TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS gmail_responses (
+    id INTEGER PRIMARY KEY,
+    msg_key TEXT UNIQUE NOT NULL,
+    sender TEXT,
+    subject TEXT,
+    company TEXT,
+    job_id TEXT,
+    category TEXT NOT NULL,
+    summary TEXT,
+    suggested_reply TEXT,
+    requires_approval INTEGER DEFAULT 1,
+    status TEXT DEFAULT 'NEW',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_gmail_resp_cat ON gmail_responses(category);
 """
 
 def get_db():
@@ -99,9 +157,23 @@ def get_db():
         con.execute("ALTER TABLE cold_emails ADD COLUMN followup_sent_at TIMESTAMP")
     return con
 
+
+def record_event(con, job_id: str, stage: str, note: str = "", source: str = "system") -> None:
+    """Append an auditable lifecycle transition event to application_events."""
+    if not job_id or not stage:
+        return
+    con.execute(
+        "INSERT INTO application_events (job_id, stage, note, source) VALUES (?, ?, ?, ?)",
+        (job_id, stage, (note or "")[:400], source),
+    )
+
+
 def update_status(con, job_id, status, **fields):
-    """Updates the status and any other provided fields for a specific job."""
+    """Updates application status/fields and records a lifecycle transition event."""
+    note = fields.pop("event_note", None) or fields.get("rationale") or ""
+    source = fields.pop("event_source", "system")
     sets = ", ".join([f"{k}=?" for k in fields] + ["status=?", "updated_at=CURRENT_TIMESTAMP"])
     vals = list(fields.values()) + [status, job_id]
     con.execute(f"UPDATE applications SET {sets} WHERE job_id=?", vals)
+    record_event(con, job_id, status, note=note, source=source)
     con.commit()
