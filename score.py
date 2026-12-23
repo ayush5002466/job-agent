@@ -45,6 +45,22 @@ STACK_KEYWORDS = (
     "golang",
     "devops",
     "cloud",
+    "automation",
+    "testing",
+    "junit",
+    "database",
+    "nosql",
+    "mongodb",
+    "kafka",
+    "distributed",
+    "monitoring",
+    "observability",
+    "security",
+    "scripting",
+    "maven",
+    "spring boot",
+    "rag",
+    "selenium",
 )
 
 

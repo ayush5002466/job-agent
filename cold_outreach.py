@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import smtplib
 import socket
+import subprocess
+import time
 from urllib.parse import unquote
 import requests
 
@@ -40,6 +42,13 @@ BLOCKED_LOCAL_HINTS = (
     "example", "sentry", "wixpress",
 )
 FREE_MAIL_DOMAINS = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "protonmail.com", "icloud.com"}
+REGIONAL_EMAIL_TOKENS = {"us", "uk", "eu", "emea", "germany", "fr", "ca", "anz", "latam", "jp"}
+NON_TECH_COMP_RE = re.compile(
+    r"\b(?:sotheby(?:['’]?s)?|st\.?\s*jude|hospital|clinic|medical|abhiloans|abhi\s+loans|altfunding|"
+    r"alternative\s+funding|curriculum\s+associates|mortgage|insurance|auction|real\s+estate|fiserv|n26|staffing)\b",
+    re.I,
+)
+_MX_CACHE: dict[str, bool] = {}
 RESUME_PATH = Path("Ayush_Saraswat_resume.pdf")
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -114,6 +123,9 @@ def _is_valid_hr_email(email: str, require_hr_keyword: bool = True) -> bool:
         return False
     if any(b in local or b in domain for b in BLOCKED_LOCAL_HINTS):
         return False
+    local_tokens = {t for t in re.split(r"[._-]+", local) if t}
+    if local_tokens & REGIONAL_EMAIL_TOKENS:
+        return False
     if "%" in local or re.match(r"^(?:20|u00)[a-z]", local):
         return False
     if any(domain.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".css", ".js")):
@@ -127,12 +139,65 @@ def _is_valid_hr_email(email: str, require_hr_keyword: bool = True) -> bool:
     return True
 
 
-def _domain_resolves(domain: str) -> bool:
-    try:
-        socket.getaddrinfo(domain, None)
-        return True
-    except Exception:
+def _is_relevant_cold_company(company: str, domain: str = "") -> bool:
+    combined = f"{company or ''} {domain or ''}".strip()
+    if any(b in combined.lower() for b in BLOCKED_SPAM_COMPANIES):
         return False
+    if NON_TECH_COMP_RE.search(combined):
+        return False
+    return True
+
+
+def _domain_resolves(domain: str) -> bool:
+    """Verify domain has active DNS MX mail exchanger records (or fallback DNS lookup)."""
+    dom = (domain or "").strip().lower().rstrip(".")
+    if not dom or "." not in dom:
+        return False
+    if dom in _MX_CACHE:
+        return _MX_CACHE[dom]
+
+    mx_ok = None
+    try:
+        res = subprocess.run(
+            ["nslookup", "-type=mx", dom],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        out = f"{res.stdout}\n{res.stderr}".lower()
+        if "mail exchanger" in out or "mx preference" in out:
+            mx_ok = True
+        elif "nxdomain" in out or "can't find" in out or "no answer" in out or res.returncode == 0:
+            mx_ok = False
+    except FileNotFoundError:
+        mx_ok = None
+    except Exception:
+        mx_ok = None
+
+    if mx_ok is None:
+        try:
+            res = subprocess.run(
+                ["dig", "+short", "MX", dom],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+            mx_ok = bool(lines)
+        except FileNotFoundError:
+            mx_ok = None
+        except Exception:
+            mx_ok = None
+
+    if mx_ok is None:
+        try:
+            socket.getaddrinfo(dom, None)
+            mx_ok = True
+        except Exception:
+            mx_ok = False
+
+    _MX_CACHE[dom] = bool(mx_ok)
+    return _MX_CACHE[dom]
 
 
 def _queue_contact(
@@ -148,7 +213,7 @@ def _queue_contact(
         return 0
     domain = em.split("@", 1)[1]
     comp = fix_mojibake(company or domain.split(".")[0].title()).strip()
-    if any(b in comp.lower() for b in BLOCKED_SPAM_COMPANIES):
+    if not _is_relevant_cold_company(comp, domain):
         return 0
     exists = con.execute(
         "SELECT 1 FROM cold_emails WHERE email=? OR domain=? LIMIT 1",
@@ -218,26 +283,52 @@ def _discover_from_db_descriptions(con) -> int:
     return added
 
 
+def _extract_hn_role_focus(header: str, plain: str) -> str:
+    """Build a concise, real role/product snippet from an HN Who's Hiring comment."""
+    clean_hdr = re.sub(r"https?://\S+", "", header).strip(" |-–:")
+    body = re.sub(r"https?://\S+", "", plain)
+    body = re.sub(r"\s+", " ", body).strip()
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\s+\|\s+", body) if len(p.strip()) > 12]
+    focus = ""
+    for part in parts[:8]:
+        if re.search(r"@", part):
+            continue
+        if TECH_ROLE_RE.search(part) or re.search(r"\b(?:hiring|engineer|intern|backend|software|ai|api|stack|build)\b", part, re.I):
+            focus = part
+            break
+    if not focus and clean_hdr:
+        focus = clean_hdr
+    if clean_hdr and focus and clean_hdr.lower() not in focus.lower():
+        snippet = f"{clean_hdr} — {focus}"
+    else:
+        snippet = focus or clean_hdr or "Backend / Software / AI Engineering"
+    return snippet[:200]
+
+
 def _discover_from_hn_hiring(con) -> int:
-    """Fetch direct hiring/recruiter emails from the last 12 Ask HN: Who is hiring threads."""
+    """Fetch direct hiring/recruiter emails from Ask HN: Who is hiring threads posted in the last 45 days."""
     _ensure_tables(con)
     scanned = {r[0] for r in con.execute("SELECT domain FROM cold_scanned_domains").fetchall()}
+    cutoff_ts = int(time.time()) - 45 * 86400
     added = 0
     try:
         r = requests.get(
             "https://hn.algolia.com/api/v1/search_by_date",
-            params={"query": '"Ask HN: Who is hiring"', "tags": "ask_hn", "hitsPerPage": 12},
+            params={"query": '"Ask HN: Who is hiring"', "tags": "ask_hn", "hitsPerPage": 4},
             timeout=12,
         )
         if r.status_code != 200 or not r.json().get("hits"):
             return 0
-        hits = r.json().get("hits", [])[:12]
+        hits = r.json().get("hits", [])[:4]
         target_sids = []
         for idx, hit in enumerate(hits):
             sid = hit.get("objectID")
+            created_i = int(hit.get("created_at_i") or 0)
             if not sid or "who is hiring" not in (hit.get("title") or "").lower():
                 continue
-            # Always scan newest thread; skip historical ones already scanned
+            if created_i and created_i < cutoff_ts:
+                continue
+            # Always scan newest active thread; skip historical ones already scanned
             if idx > 0 and f"hn_story:{sid}" in scanned:
                 continue
             target_sids.append((idx, sid))
@@ -249,7 +340,7 @@ def _discover_from_hn_hiring(con) -> int:
             except Exception:
                 return idx, sid, {}
 
-        with ThreadPoolExecutor(max_workers=6) as ex:
+        with ThreadPoolExecutor(max_workers=4) as ex:
             stories = list(ex.map(_fetch_story, target_sids))
 
         for idx, sid, story in stories:
@@ -257,27 +348,35 @@ def _discover_from_hn_hiring(con) -> int:
                 con.execute("INSERT OR IGNORE INTO cold_scanned_domains (domain) VALUES (?)", (f"hn_story:{sid}",))
             for c in story.get("children") or []:
                 raw_html = html.unescape(c.get("text") or "")
-                plain = re.sub(r"<[^>]+>", " ", raw_html)
+                plain = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw_html)).strip()
                 if not TECH_ROLE_RE.search(plain):
                     continue
-                header = plain.strip().splitlines()[0][:120] if plain.strip() else ""
+                first_line = html.unescape(raw_html).replace("<p>", "\n").replace("<br>", "\n")
+                first_line = re.sub(r"<[^>]+>", " ", first_line).strip().splitlines()
+                header = first_line[0][:140].strip() if first_line else plain[:140]
                 if "applications closed" in header.lower() or re.match(r"^(?:location:|seeking\s)", header, re.I):
                     continue
                 if FOREIGN_ONSITE_RE.search(header) and not is_eligible_location(header, plain[:250], "remote" in header.lower()):
                     continue
                 if not is_eligible_location(header, plain[:250], "remote" in plain[:300].lower()):
                     continue
-                if re.search(r"\b(?:senior\s+only|staff\s+only|principal\s+only)\b", header, re.I):
+                has_early = bool(re.search(r"\b(?:intern|junior|new\s*grad|entry[- ]level|all\s*levels?)\b", plain[:500], re.I))
+                if not has_early and re.search(
+                    r"\b(?:senior\s+only|staff\s+only|principal\s+only|(?:5|6|7|8|10)\+?\s*years?\b)\b",
+                    plain[:500],
+                    re.I,
+                ):
                     continue
                 ems = [e for e in EMAIL_RE.findall(unquote(plain)) if _is_valid_hr_email(e, require_hr_keyword=False)]
                 if not ems:
                     continue
                 company = re.sub(r"\s*\(?\s*https?://[^\s)]+\s*\)?", "", header.split("|")[0]).strip()[:60] or ems[0].split("@")[1].split(".")[0].title()
+                role_focus = _extract_hn_role_focus(header, plain)
                 added += _queue_contact(
                     con,
                     ems[0],
                     company,
-                    "Backend / Software / AI Engineering",
+                    role_focus,
                     "HN Who's Hiring",
                     f"https://news.ycombinator.com/item?id={c.get('id', sid)}",
                 )
@@ -528,10 +627,35 @@ def discover_hr_contacts(con=None) -> int:
            SET status='FAILED', domain='invalid-encoded', error_msg='Malformed %20 email prefix'
            WHERE email LIKE '20%' AND domain='ltm.com'"""
     )
-    for row in con.execute("SELECT id, email FROM cold_emails WHERE status='QUEUED'").fetchall():
-        if not _is_valid_hr_email(row["email"], require_hr_keyword=False):
+    for row in con.execute("SELECT id, email, company, domain, source, role_focus FROM cold_emails WHERE status='QUEUED'").fetchall():
+        em = row["email"] or ""
+        comp = row["company"] or ""
+        dom = row["domain"] or ""
+        src = row["source"] or ""
+        if not _is_valid_hr_email(em, require_hr_keyword=False):
             con.execute(
-                "UPDATE cold_emails SET status='FAILED', error_msg='Filtered auto-responder or invalid HR inbox' WHERE id=?",
+                "UPDATE cold_emails SET status='SKIPPED', error_msg='Filtered regional/auto-responder/invalid HR inbox' WHERE id=?",
+                (row["id"],),
+            )
+            continue
+        if not _is_relevant_cold_company(comp, dom):
+            con.execute(
+                "UPDATE cold_emails SET status='SKIPPED', error_msg='Filtered non-tech/non-target sector company' WHERE id=?",
+                (row["id"],),
+            )
+            continue
+        if not _domain_resolves(dom):
+            con.execute(
+                "UPDATE cold_emails SET status='SKIPPED', error_msg='Filtered domain with no active DNS MX record' WHERE id=?",
+                (row["id"],),
+            )
+            continue
+        if src in ("HN Who's Hiring", "HN Who is Hiring") and (row["role_focus"] or "").strip() in (
+            "Backend / Software / AI Engineering",
+            "Backend / Software Engineering (Remote/India)",
+        ):
+            con.execute(
+                "UPDATE cold_emails SET status='SKIPPED', error_msg='Filtered stale generic HN thread contact (refresh via <45d threads)' WHERE id=?",
                 (row["id"],),
             )
     n_db = _discover_from_db_descriptions(con)
@@ -553,31 +677,57 @@ def _fallback_cold_email(company: str, role_focus: str, profile: dict) -> tuple[
     portfolio = links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/")
     phone = profile.get("phone", "+919555171241")
 
-    subject = f"Software / Backend Engineering Intern & Entry-Level Inquiry — {name}"
+    role_text = (role_focus or "Software & Backend Engineering").strip()
+    subject = f"Software / Backend Engineering Intern & Entry-Level Inquiry — {company} ({name})"
     body = (
         f"Hello {company} Recruiting Team,\n\n"
         f"I am {name}, a third-year B.Tech CSE (AI) student at PSIT, AKTU (Kanpur, India, graduating 2028), "
-        f"reaching out regarding internship or entry-level opportunities in {role_focus or 'Software & Backend Engineering'} at {company}.\n\n"
+        f"reaching out after seeing {company}'s work on {role_text}.\n\n"
         f"My core stack includes Java 21, Spring Boot, PostgreSQL 17, Docker, Python, REST APIs, and Playwright. "
         f"Recently, I built a Dockerized Task Manager REST API (Spring Boot, Spring Data JPA, PostgreSQL 17, OpenAPI/Swagger, JUnit 5) "
         f"and an automated end-to-end job workflow platform using Python, SQLite, Playwright, and GitHub Actions.\n\n"
-        f"I have attached my resume for your review. Thank you for your time—I would welcome any opportunity to interview or connect.\n\n"
+        f"I would love to be considered for Software, Backend, or AI Engineering internship/entry-level roles at {company}. "
+        f"My resume is attached for your review—thank you for your time.\n\n"
         f"Best regards,\n{name}\n"
         f"GitHub: {github}\n"
         f"Portfolio: {portfolio}\n"
         f"Phone: {phone}\n"
     )
-    return subject, body
+    return subject[:160], body
 
 
-def draft_cold_email(company: str, role_focus: str, profile: dict) -> tuple[str, str]:
-    """Generate a concise tailored cold email grounded in profile.yaml facts."""
+def _lookup_company_context(con, company: str, role_focus: str) -> str:
+    """Enrich cold email context using any matching open role in applications."""
+    if con is None or not company:
+        return role_focus
+    try:
+        row = con.execute(
+            """SELECT title FROM applications
+               WHERE LOWER(company) = LOWER(?) AND COALESCE(score, 0) >= 60
+               ORDER BY COALESCE(score, 0) DESC, id DESC LIMIT 1""",
+            (company.strip(),),
+        ).fetchone()
+        if row and row["title"] and row["title"].lower() not in (role_focus or "").lower():
+            return f"{row['title']} ({role_focus})" if role_focus else row["title"]
+    except Exception:
+        pass
+    return role_focus
+
+
+def draft_cold_email(company: str, role_focus: str, profile: dict, con=None) -> tuple[str, str]:
+    """Generate a concise tailored cold email grounded in profile.yaml facts and live role context."""
+    enriched_focus = _lookup_company_context(con, company, role_focus)
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
-        return _fallback_cold_email(company, role_focus, profile)
+        return _fallback_cold_email(company, enriched_focus, profile)
 
     links = profile.get("links") or {}
-    prompt = f"""Write a short, professional cold outreach email to the HR/Recruiting team at {company} regarding {role_focus or 'Software / Backend Engineering Intern & Entry-Level roles'}.
+    prompt = f"""Write a short, high-signal cold outreach email to the HR/Recruiting team at {company}.
+
+TARGET CONTEXT:
+- Company: {company}
+- Specific team/role/product focus: {enriched_focus or 'Software / Backend Engineering Intern & Entry-Level roles'}
+(Explicitly reference this context naturally in the opening sentence if it names a real role or product.)
 
 CANDIDATE FACTS (STRICT — USE ONLY THESE):
 - Name: {profile.get('name', 'Ayush Saraswat')}
@@ -603,10 +753,10 @@ RULES:
             return subj[:160], body
     except Exception as e:
         print(f"Groq cold email draft fallback ({company}): {e}")
-    return _fallback_cold_email(company, role_focus, profile)
+    return _fallback_cold_email(company, enriched_focus, profile)
 
 
-def send_queued_cold_emails(con=None, max_per_run: int = 3) -> int:
+def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
     """Safely send queued cold emails 24x7 with strict daily anti-spam cap and resume PDF attachment."""
     gmail_user = os.getenv("GMAIL_USER", "").strip()
     gmail_pass = os.getenv("GMAIL_APP_PASSWORD", "").strip()
@@ -618,9 +768,9 @@ def send_queued_cold_emails(con=None, max_per_run: int = 3) -> int:
         return 0
 
     try:
-        daily_cap = max(1, min(25, int(os.getenv("COLD_EMAIL_DAILY_LIMIT", "20"))))
+        daily_cap = max(1, min(25, int(os.getenv("COLD_EMAIL_DAILY_LIMIT", "10"))))
     except ValueError:
-        daily_cap = 20
+        daily_cap = 10
 
     con = con or get_db()
     sent_24h = con.execute(
@@ -656,7 +806,7 @@ def send_queued_cold_emails(con=None, max_per_run: int = 3) -> int:
                 subject = row["subject"] or ""
                 body = row["body"] or ""
                 if not subject or not body:
-                    subject, body = draft_cold_email(company, role_focus, profile)
+                    subject, body = draft_cold_email(company, role_focus, profile, con=con)
 
                 msg = EmailMessage()
                 msg["Subject"] = subject

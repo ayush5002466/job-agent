@@ -430,10 +430,10 @@ def sync_manual_overrides():
 
 
 def rescue_stranded_jobs():
-    """Move eligible jobs out of UNSUPPORTED_FORM / UNKNOWN into APPLY_ON_SITE or retry Stripe/Robinhood fixes."""
+    """Move eligible jobs out of UNSUPPORTED_FORM / UNKNOWN / FAILED_SUBMIT / FAILED_OTP into APPLY_ON_SITE or retry Stripe/Robinhood."""
     con = get_db()
     rows = con.execute(
-        "SELECT * FROM applications WHERE status IN ('UNSUPPORTED_FORM', 'UNKNOWN') AND score >= 60"
+        "SELECT * FROM applications WHERE status IN ('UNSUPPORTED_FORM', 'UNKNOWN', 'FAILED_SUBMIT', 'FAILED_OTP') AND score >= 60"
     ).fetchall()
     rescued = 0
     retried = 0
@@ -452,7 +452,8 @@ def rescue_stranded_jobs():
             update_status(con, r["job_id"], "AWAITING_APPROVAL")
             retried += 1
         else:
-            update_status(con, r["job_id"], "APPLY_ON_SITE")
+            note = f"{rationale} | Moved to Apply Yourself for 1-click extension autofill." if r["status"].startswith("FAILED") and rationale else rationale
+            update_status(con, r["job_id"], "APPLY_ON_SITE", rationale=note or None)
             rescued += 1
     if rescued or retried:
         print(f"🛟 Rescued {rescued} stranded jobs to APPLY_ON_SITE and queued {retried} for retry.")
