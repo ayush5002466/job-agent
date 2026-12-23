@@ -832,6 +832,13 @@
     else if (lastMatchedJob?.outreach_status && lastMatchedJob.outreach_status !== "NONE") {
       metaTags.push(`✉️ ${lastMatchedJob.outreach_status}`);
     }
+    if (lastMatchedJob?.recruiter_category) {
+      metaTags.push(
+        lastMatchedJob.recruiter_is_human
+          ? `💬 Human: ${lastMatchedJob.recruiter_category}`
+          : `🤖 Auto: ${lastMatchedJob.recruiter_category}`
+      );
+    }
     const metaLine = metaTags.join(" · ");
     const skillsLine = Array.isArray(lastMatchedJob?.matched_skills) && lastMatchedJob.matched_skills.length
       ? `Skills: ${lastMatchedJob.matched_skills.join(", ")}`

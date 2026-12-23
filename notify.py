@@ -101,6 +101,10 @@ def notify_fresh_matches(limit: int = 20) -> int:
     msg["Subject"] = f"Job Agent: {len(batch)} Fresh MNC & High-Match Openings ({datetime.utcnow().strftime('%b %d')})"
     msg["From"] = gmail_user
     msg["To"] = gmail_user
+    msg["X-CareerOS-Internal"] = "1"
+    msg["X-CareerOS-Kind"] = "ALERT_DIGEST"
+    msg["Auto-Submitted"] = "auto-generated"
+    msg["Precedence"] = "bulk"
     msg.set_content(
         "Fresh high-match & Big MNC openings found by your Job Agent:\n\n"
         + "\n".join(text_lines)
@@ -128,7 +132,7 @@ def notify_fresh_matches(limit: int = 20) -> int:
 
 
 def notify_recruiter_responses(con=None) -> int:
-    """Immediately alert candidate when Interview/Assessment/Referral/Human replies arrive in Gmail."""
+    """Alert candidate ONLY for genuine actionable human recruiter responses (never automated acks or loops)."""
     gmail_user = os.getenv("GMAIL_USER", "").strip()
     gmail_pass = os.getenv("GMAIL_APP_PASSWORD", "").strip()
     if not gmail_user or not gmail_pass:
@@ -136,32 +140,111 @@ def notify_recruiter_responses(con=None) -> int:
     con = con or get_db()
     rows = con.execute(
         """SELECT * FROM gmail_responses
-           WHERE status='NEW' AND requires_approval=1
-           ORDER BY id DESC LIMIT 10"""
+           WHERE status='NEW'
+             AND requires_approval=1
+             AND COALESCE(is_automated, 0)=0
+             AND category IN (
+                 'HUMAN_RECRUITER_RESPONSE',
+                 'INTERVIEW_INVITATION',
+                 'ASSESSMENT_INVITATION',
+                 'REFERRAL_OFFER',
+                 'REQUEST_FOR_INFORMATION',
+                 'HUMAN_RESPONSE_REQUIRING_REVIEW'
+             )
+             AND lower(COALESCE(sender, '')) NOT LIKE ?
+             AND lower(COALESCE(subject, '')) NOT LIKE 'action required:%'
+             AND lower(COALESCE(subject, '')) NOT LIKE 'job agent:%'
+           ORDER BY id DESC LIMIT 15""",
+        (f"%{gmail_user.lower()}%",),
     ).fetchall()
     if not rows:
+        # Periodically bundle low-priority automated updates (acks/redirects/rejections) without urgent alarm
+        low_rows = con.execute(
+            """SELECT * FROM gmail_responses
+               WHERE status='NEW'
+                 AND COALESCE(low_priority_notified, 0)=0
+                 AND category IN ('APPLICATION_ACKNOWLEDGEMENT', 'APPLICATION_PORTAL_REDIRECT', 'AUTOMATED_REJECTION', 'AUTO_RESPONDER')
+               ORDER BY id DESC LIMIT 20"""
+        ).fetchall()
+        if len(low_rows) >= 5:
+            summary_lines = [
+                f"- [{r['category']}] {fix_mojibake(r['company'] or '')}: {(r['subject'] or '')[:100]}"
+                for r in low_rows
+            ]
+            dmsg = EmailMessage()
+            dmsg["Subject"] = f"[CareerOS] Low-Priority Automated Inbox Summary ({len(low_rows)} updates)"
+            dmsg["From"] = gmail_user
+            dmsg["To"] = gmail_user
+            dmsg["X-CareerOS-Internal"] = "1"
+            dmsg["X-CareerOS-Kind"] = "LOW_PRIORITY_SUMMARY"
+            dmsg["Auto-Submitted"] = "auto-generated"
+            dmsg["Precedence"] = "bulk"
+            dmsg.set_content(
+                "Routine automated responses detected (no reply or urgent action needed):\n\n"
+                + "\n".join(summary_lines)
+            )
+            ok_d, _, _, _ = email_delivery.send_via_gmail(con, dmsg, gmail_user, gmail_pass, recipient=gmail_user, kind="LOW_PRIORITY_SUMMARY")
+            if ok_d:
+                for lr in low_rows:
+                    con.execute("UPDATE gmail_responses SET low_priority_notified=1 WHERE id=?", (lr["id"],))
+                con.commit()
+        return 0
+
+    # Deduplicate alerts per thread_id so the same conversation never alerts twice
+    seen_threads: set[str] = set()
+    unique_rows = []
+    dup_ids = []
+    for r in rows:
+        tid = (r["thread_id"] or "").strip() if "thread_id" in r.keys() else ""
+        key = tid or f"{(r['company'] or '').lower()}::{(r['subject'] or '').lower()}"
+        if key in seen_threads:
+            dup_ids.append(r["id"])
+            continue
+        already_notified = False
+        if tid:
+            prev = con.execute(
+                "SELECT 1 FROM gmail_responses WHERE thread_id=? AND status='NOTIFIED' LIMIT 1",
+                (tid,),
+            ).fetchone()
+            already_notified = prev is not None
+        if already_notified:
+            dup_ids.append(r["id"])
+            continue
+        seen_threads.add(key)
+        unique_rows.append(r)
+
+    if dup_ids:
+        for did in dup_ids:
+            con.execute("UPDATE gmail_responses SET status='NOTIFIED' WHERE id=?", (did,))
+        con.commit()
+
+    if not unique_rows:
         return 0
 
     lines = []
-    for r in rows:
+    for r in unique_rows:
         lines.append(
-            f"[{r['category']}] {r['company']} — {r['subject']}\n"
+            f"[{r['category']}] {fix_mojibake(r['company'] or '')} — {r['subject']}\n"
             f"From: {r['sender']}\n"
-            f"Summary: {(r['summary'] or '')[:180]}\n"
-            f"Suggested Reply (awaiting your approval):\n{r['suggested_reply'] or '(open Gmail to respond)'}\n"
+            f"Summary: {(r['summary'] or '')[:200]}\n"
+            f"Suggested Reply (awaiting your approval — never sent automatically):\n{r['suggested_reply'] or '(open Gmail to respond)'}\n"
         )
     msg = EmailMessage()
-    msg["Subject"] = f"ACTION REQUIRED: {len(rows)} Recruiter / Interview Response(s) Detected"
+    msg["Subject"] = f"[CareerOS] Genuine Recruiter Response(s): {len(unique_rows)} Actionable Update(s)"
     msg["From"] = gmail_user
     msg["To"] = gmail_user
+    msg["X-CareerOS-Internal"] = "1"
+    msg["X-CareerOS-Kind"] = "RECRUITER_ALERT"
+    msg["Auto-Submitted"] = "auto-generated"
+    msg["Precedence"] = "bulk"
     msg.set_content("\n---\n".join(lines))
     ok, d_status, _, err_s = email_delivery.send_via_gmail(con, msg, gmail_user, gmail_pass, recipient=gmail_user, kind="RECRUITER_ALERT")
     if ok:
-        for r in rows:
+        for r in unique_rows:
             con.execute("UPDATE gmail_responses SET status='NOTIFIED' WHERE id=?", (r["id"],))
         con.commit()
-        print(f"🚨 Sent urgent recruiter response alert for {len(rows)} message(s).")
-        return len(rows)
+        print(f"🚨 Sent genuine recruiter response alert for {len(unique_rows)} thread(s).")
+        return len(unique_rows)
     print(f"Recruiter response alert skipped ({d_status}): {err_s}")
     return 0
 

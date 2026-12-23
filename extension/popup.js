@@ -71,6 +71,17 @@ function renderSyncTelemetry() {
   const senderSt = eh.sender_status || s.senderStatus || "HEALTHY";
   shEl.textContent = `Sender: ${senderSt}`;
   shEl.style.color = senderSt === "HEALTHY" ? "#10b981" : "#f59e0b";
+
+  const ri = loadedData?.recruiter_intel || {};
+  const riEl = document.getElementById("recruiter-intel-line");
+  if (riEl) {
+    const hum = Number(ri.human_actionable_count || 0);
+    const aut = Number(ri.automated_count || 0);
+    riEl.textContent = hum > 0
+      ? `💬 Recruiter Replies: ${hum} Human Actionable · ${aut} Automated (no action)`
+      : `Recruiter Replies: 0 Human · ${aut} Automated (no action)`;
+    riEl.style.color = hum > 0 ? "#10b981" : "#94a3b8";
+  }
 }
 
 function renderPopup() {
@@ -123,6 +134,9 @@ function renderPopup() {
     const delivLabel = formatDeliveryLabel(job.delivery_status);
     if (delivLabel) parts.push(delivLabel);
     else if (job.outreach_status && job.outreach_status !== "NONE") parts.push(`✉️ ${job.outreach_status}`);
+    if (job.recruiter_category) {
+      parts.push(job.recruiter_is_human ? `💬 ${job.recruiter_category}` : `🤖 ${job.recruiter_category}`);
+    }
     metaDiv.textContent = parts.join(" · ");
 
     a.appendChild(titleDiv);

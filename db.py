@@ -189,6 +189,13 @@ CREATE TABLE IF NOT EXISTS email_delivery_logs (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_logs_email ON email_delivery_logs(email);
+
+CREATE TABLE IF NOT EXISTS gmail_checkpoints (
+    account TEXT PRIMARY KEY,
+    last_uid INTEGER DEFAULT 0,
+    last_msg_id TEXT,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 def get_db():
@@ -220,6 +227,28 @@ def get_db():
         con.execute("ALTER TABLE cold_emails ADD COLUMN message_id TEXT")
     if "last_error_code" not in cols:
         con.execute("ALTER TABLE cold_emails ADD COLUMN last_error_code TEXT")
+
+    gr_cols = {r[1] for r in con.execute("PRAGMA table_info(gmail_responses)").fetchall()}
+    if "thread_id" not in gr_cols:
+        con.execute("ALTER TABLE gmail_responses ADD COLUMN thread_id TEXT")
+    if "is_automated" not in gr_cols:
+        con.execute("ALTER TABLE gmail_responses ADD COLUMN is_automated INTEGER DEFAULT 0")
+    if "is_human_actionable" not in gr_cols:
+        con.execute("ALTER TABLE gmail_responses ADD COLUMN is_human_actionable INTEGER DEFAULT 0")
+    if "headers_summary" not in gr_cols:
+        con.execute("ALTER TABLE gmail_responses ADD COLUMN headers_summary TEXT")
+    if "low_priority_notified" not in gr_cols:
+        con.execute("ALTER TABLE gmail_responses ADD COLUMN low_priority_notified INTEGER DEFAULT 0")
+
+    ck_cols = {r[1] for r in con.execute("PRAGMA table_info(company_knowledge)").fetchall()}
+    if "portal_redirect_count" not in ck_cols:
+        con.execute("ALTER TABLE company_knowledge ADD COLUMN portal_redirect_count INTEGER DEFAULT 0")
+    if "ack_count" not in ck_cols:
+        con.execute("ALTER TABLE company_knowledge ADD COLUMN ack_count INTEGER DEFAULT 0")
+    if "interview_count" not in ck_cols:
+        con.execute("ALTER TABLE company_knowledge ADD COLUMN interview_count INTEGER DEFAULT 0")
+    if "referral_count" not in ck_cols:
+        con.execute("ALTER TABLE company_knowledge ADD COLUMN referral_count INTEGER DEFAULT 0")
     return con
 
 

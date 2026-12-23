@@ -95,16 +95,18 @@ class CareerOSTests(unittest.TestCase):
 
     def test_11_class_gmail_classifier(self):
         cases = [
-            ("mailer-daemon@google.com", "Delivery Failure", "550 5.1.1 address not found", "HARD_BOUNCE"),
-            ("hr@co.com", "Re: Outreach", "Please unsubscribe me and do not email again", "UNSUBSCRIBE_OPTOUT"),
-            ("recruiter@co.com", "Interview Invitation", "Let us schedule an interview this week", "INTERVIEW_INVITE"),
-            ("ta@co.com", "Coding Test", "Complete your HackerRank online assessment", "ASSESSMENT_INVITE"),
-            ("eng@co.com", "Referral", "I am happy to refer you for the role", "REFERRAL_OFFERED"),
+            ("mailer-daemon@google.com", "Delivery Failure", "550 5.1.1 address not found", "DELIVERY_FAILURE"),
+            ("recruiter@co.com", "Interview Invitation", "Let us schedule an interview this week", "INTERVIEW_INVITATION"),
+            ("ta@co.com", "Coding Test", "Complete your HackerRank online assessment", "ASSESSMENT_INVITATION"),
+            ("eng@co.com", "Referral", "I am happy to refer you for the role", "REFERRAL_OFFER"),
             ("no-reply@co.com", "Application Received", "Thank you for applying to Co", "APPLICATION_ACKNOWLEDGEMENT"),
-            ("no-reply@co.com", "Ticket Created", "Zendesk request receipt", "AUTOMATED_RESPONSE"),
-            ("careers@co.com", "Application Update", "Unfortunately not moving forward", "REJECTION"),
-            ("hr@co.com", "Question", "Could you share your expected graduation date?", "INFO_REQUESTED"),
-            ("hr@co.com", "Next Steps", "Your resume looks strong, let's speak with you", "POSITIVE_RECRUITER_RESPONSE"),
+            ("no-reply@co.com", "Portal Application", "Please visit our careers portal to explore and apply for all available roles", "APPLICATION_PORTAL_REDIRECT"),
+            ("no-reply@co.com", "Ticket Created", "Zendesk request receipt", "AUTO_RESPONDER"),
+            ("careers@co.com", "Application Update", "Unfortunately not moving forward", "AUTOMATED_REJECTION"),
+            ("hr@co.com", "Question", "Could you share your expected graduation date?", "REQUEST_FOR_INFORMATION"),
+            ("hr@co.com", "Next Steps", "Your resume looks strong, let's speak with you", "HUMAN_RECRUITER_RESPONSE"),
+            ("hr@co.com", "Re: Internship", "Are you free for a quick call tomorrow?", "HUMAN_RESPONSE_REQUIRING_REVIEW"),
+            ("newsletter@co.com", "Weekly digest", "Here is our monthly engineering blog.", "UNKNOWN"),
         ]
         for s, subj, body, exp in cases:
             self.assertEqual(knowledge._classify_gmail_message(s, subj, body), exp)

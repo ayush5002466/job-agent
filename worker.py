@@ -688,6 +688,48 @@ def export_extension_jobs():
     except Exception:
         pass
 
+    import knowledge as _kb_mod
+    recruiter_by_comp: dict[str, dict] = {}
+    recent_human: list[dict] = []
+    recent_automated: list[dict] = []
+    human_actionable_count = 0
+    automated_count = 0
+    try:
+        gr_rows = con.execute(
+            "SELECT company, sender, subject, category, is_human_actionable, is_automated, created_at FROM gmail_responses ORDER BY id DESC LIMIT 60"
+        ).fetchall()
+        for gr in gr_rows:
+            cat = (gr["category"] or "UNKNOWN").upper()
+            is_hum = bool(gr["is_human_actionable"]) or (cat in _kb_mod.ACTIONABLE_HUMAN_CATEGORIES)
+            item = {
+                "company": fix_mojibake(gr["company"] or ""),
+                "sender": gr["sender"] or "",
+                "subject": gr["subject"] or "",
+                "category": cat,
+                "is_human_actionable": is_hum,
+                "created_at": gr["created_at"] or "",
+            }
+            if is_hum:
+                human_actionable_count += 1
+                if len(recent_human) < 10:
+                    recent_human.append(item)
+            else:
+                automated_count += 1
+                if len(recent_automated) < 10:
+                    recent_automated.append(item)
+            ck = re.sub(r"[^a-z0-9]+", " ", fix_mojibake(gr["company"] or "").lower()).strip()
+            if ck and (ck not in recruiter_by_comp or (is_hum and not recruiter_by_comp[ck]["is_human_actionable"])):
+                recruiter_by_comp[ck] = {"category": cat, "is_human_actionable": is_hum}
+    except Exception:
+        pass
+
+    recruiter_intel = {
+        "human_actionable_count": human_actionable_count,
+        "automated_count": automated_count,
+        "recent_human": recent_human,
+        "recent_automated": recent_automated,
+    }
+
     email_health = {
         **delivery_counts,
         "total_outreach": total_outreach,
@@ -747,6 +789,7 @@ def export_extension_jobs():
         fresh_lbl = "First 24h" if (age is not None and age <= 1) else ("Fresh <=3d" if (age is not None and age <= 3) else "Open")
         matched, _ = analyze_skill_match(r["title"] or "", r["description"] or "")
         out_info = outreach_map.get(ck) or {}
+        rec_info = recruiter_by_comp.get(ck) or {}
         jobs_out.append({
             "job_id": r["job_id"],
             "company": comp,
@@ -766,6 +809,8 @@ def export_extension_jobs():
             "gmail_retry_until": out_info.get("gmail_retry_until", ""),
             "outreach_error": out_info.get("error", ""),
             "hr_email": out_info.get("email", ""),
+            "recruiter_category": rec_info.get("category", ""),
+            "recruiter_is_human": bool(rec_info.get("is_human_actionable", False)),
             "cover_letter": cover,
         })
     out_path = Path("data/extension_jobs.json")
@@ -780,6 +825,7 @@ def export_extension_jobs():
         "jobs": jobs_out,
         "submitted_urls": submitted_urls[:1000],
         "email_health": email_health,
+        "recruiter_intel": recruiter_intel,
         "outreach_registry": {
             "emails": outreach_emails,
             "active_domains": sorted(active_domains),

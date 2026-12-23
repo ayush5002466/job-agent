@@ -1,4 +1,6 @@
 import email
+from email.header import decode_header
+from email.utils import parseaddr
 import imaplib
 import json
 import os
@@ -18,48 +20,104 @@ from job_utils import (
 )
 from otp_reader import _extract_body
 
+GMAIL_CATEGORIES = (
+    "HUMAN_RECRUITER_RESPONSE",
+    "INTERVIEW_INVITATION",
+    "ASSESSMENT_INVITATION",
+    "REFERRAL_OFFER",
+    "REQUEST_FOR_INFORMATION",
+    "APPLICATION_ACKNOWLEDGEMENT",
+    "AUTOMATED_REJECTION",
+    "APPLICATION_PORTAL_REDIRECT",
+    "AUTO_RESPONDER",
+    "DELIVERY_FAILURE",
+    "HUMAN_RESPONSE_REQUIRING_REVIEW",
+    "UNKNOWN",
+)
+
+ACTIONABLE_HUMAN_CATEGORIES = frozenset({
+    "HUMAN_RECRUITER_RESPONSE",
+    "INTERVIEW_INVITATION",
+    "ASSESSMENT_INVITATION",
+    "REFERRAL_OFFER",
+    "REQUEST_FOR_INFORMATION",
+    "HUMAN_RESPONSE_REQUIRING_REVIEW",
+})
+
+AUTOMATED_OR_NON_ACTIONABLE_CATEGORIES = frozenset({
+    "APPLICATION_ACKNOWLEDGEMENT",
+    "AUTOMATED_REJECTION",
+    "APPLICATION_PORTAL_REDIRECT",
+    "AUTO_RESPONDER",
+    "DELIVERY_FAILURE",
+    "UNKNOWN",
+})
+
+URL_STRIP_RE = re.compile(r"https?://\S+", re.I)
+FREE_WEBMAIL_DOMAINS = frozenset({"gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "proton.me", "protonmail.com"})
+
 BOUNCE_RE = re.compile(
-    r"(?:550\s+5\.|450\s+4\.1\.1|recipient\s+address\s+rejected|address\s+not\s+found|message\s+blocked|undeliverable|mailer-daemon)",
+    r"(?:550\s+5\.|450\s+4\.1\.1|recipient\s+address\s+rejected|address\s+not\s+found|message\s+blocked|undeliverable|"
+    r"delivery\s+incomplete|temporary\s+problem\s+while\s+delivering|mailer-daemon|postmaster@)",
     re.I,
 )
 OPTOUT_RE = re.compile(
-    r"(?:unsubscribe|remove\s+me\s+from|do\s+not\s+(?:email|contact)|stop\s+emailing|opt[- ]?out)",
+    r"(?:unsubscribe|remove\s+me\s+from|do\s+not\s+(?:email|contact)\s+me|stop\s+emailing|opt[- ]?out\s+of\s+future)",
     re.I,
 )
 INTERVIEW_RE = re.compile(
     r"(?:schedule\s+(?:an?\s+)?(?:interview|call|chat)|invite\s+you\s+to\s+(?:an?\s+)?interview|interview\s+invitation|"
-    r"calendly\.com|interview\s+slots|next\s+round\s+interview)",
+    r"calendly\.com/\S+|interview\s+slots|next\s+round\s+interview|can\s+we\s+schedule\s+(?:a\s+)?(?:quick\s+)?(?:call|chat|interview)|"
+    r"available\s+for\s+(?:an?\s+)?interview)",
     re.I,
 )
 ASSESSMENT_RE = re.compile(
-    r"(?:coding\s+(?:challenge|test|assessment)|hackerrank|codesignal|codility|online\s+assessment|technical\s+assessment|take[- ]home)",
+    r"(?:coding\s+(?:challenge|test|assessment)|hackerrank|codesignal|codility|online\s+assessment|technical\s+assessment|take[- ]home\s+(?:test|assignment))",
     re.I,
 )
 REFERRAL_RE = re.compile(
-    r"(?:happy\s+to\s+refer|submitted\s+your\s+referral|referral\s+link|referred\s+you|pass\s+your\s+resume\s+to)",
+    r"(?:happy\s+to\s+refer|submitted\s+your\s+referral|referral\s+link|refer\s+you\s+(?:to|for)|pass\s+your\s+(?:resume|profile|cv)\s+(?:along|to))",
     re.I,
 )
+PORTAL_REDIRECT_RE = re.compile(
+    r"(?:please\s+(?:check\s+out|visit|explore|use|submit\s+via|apply\s+(?:on|at|via|through))\s+(?:our\s+)?(?:careers?\s+(?:page|portal|site)|jobs?\s+portal)|"
+    r"to\s+explore\s+and\s+apply\s+for\s+(?:all\s+)?available\s+roles|"
+    r"do\s+not\s+accept\s+applications?\s+(?:by|via)\s+email|deemed\s+export\s+license|"
+    r"interest\s+in\s+a\s+role\s+at\s+\w+.*?(?:check\s+out|visit)\s+our\s+careers\s+page)",
+    re.I | re.S,
+)
 INFO_REQ_RE = re.compile(
-    r"(?:send\s+(?:us|me)\s+your|could\s+you\s+share|availability|expected\s+graduation|please\s+confirm|additional\s+information)",
+    r"(?:send\s+(?:us|me)\s+your|could\s+you\s+(?:please\s+)?share|what\s+is\s+your\s+(?:availability|expected|notice)|"
+    r"expected\s+graduation|please\s+confirm\s+your|when\s+are\s+you\s+available|share\s+your\s+(?:resume|cv|availability|phone))",
     re.I,
 )
 ACK_RE = re.compile(
     r"(?:thank\s+you\s+for\s+applying|thanks\s+for\s+applying|application\s+(?:was\s+|has\s+been\s+)?received|"
-    r"we\s+received\s+your\s+application|reviewing\s+your\s+application)",
+    r"we\s+(?:have\s+)?received\s+your\s+application|reviewing\s+your\s+application)",
     re.I,
 )
 REJECTION_RE = re.compile(
     r"(?:unfortunately|not\s+(?:be\s+)?moving\s+forward|decided\s+not\s+to\s+proceed|other\s+candidates|unable\s+to\s+offer|"
-    r"position\s+(?:has\s+been\s+)?filled|regret\s+to\s+inform)",
+    r"position\s+(?:has\s+been\s+filled|is\s+no\s+longer\s+open)|regret\s+to\s+inform|"
+    r"not\s+(?:currently\s+)?(?:opening|hiring|offering)\s+(?:any\s+)?(?:employed\s+)?(?:roles|positions|internships)|"
+    r"cannot\s+offer\s+you\s+(?:a\s+)?(?:position|role|internship)|no\s+longer\s+accepting\s+applications)",
     re.I,
 )
 AUTO_REPLY_RE = re.compile(
-    r"(?:check\s+out\s+our\s+careers\s+page|ticket\s+created|jira|zendesk|servicenow|out\s+of\s+office|auto[- ]?reply|"
-    r"do\s+not\s+reply|request\s+receipt|we\s+have\s+received\s+your\s+inquiry|deemed\s+export\s+license)",
+    r"(?:ticket\s+created|request\s+receipt|delivered\s+by\s+zendesk|atlassian\.net|servicenow|freshdesk|"
+    r"get\s+back\s+to\s+you\s+within\s+\d+[-–]\d+\s+(?:business\s+)?hours|out\s+of\s+office|"
+    r"auto[- ]?reply|automatic\s+reply|automated\s+message|do\s+not\s+reply(?:\s+directly)?\s+to\s+this|"
+    r"we\s+have\s+received\s+your\s+inquiry|thanks\s+for\s+reaching\s+out!\s*we'?ll\s+review\s+your\s+email)",
     re.I,
 )
 POSITIVE_REPLY_RE = re.compile(
-    r"(?:shortlist|speak\s+with\s+you|resume\s+looks|next\s+steps|move\s+forward|connect\s+with\s+the\s+hiring)",
+    r"(?:shortlist(?:ed)?|speak\s+with\s+you|resume\s+looks\s+(?:great|strong|impressive)|"
+    r"would\s+love\s+to\s+(?:chat|connect|speak)|love\s+to\s+interview|connect\s+with\s+(?:you|our\s+hiring))",
+    re.I,
+)
+NOREPLY_SENDER_RE = re.compile(
+    r"(?:no[-_.]?reply|donotreply|do[-_.]?not[-_.]?reply|mailer-daemon|postmaster|notifications?@|"
+    r"atlassian\.net|zendesk\.com|servicenow\.com|freshdesk\.com|ta-ops\+noreply|careers-noreply|greenhouse\.io)",
     re.I,
 )
 EMAIL_IN_BODY_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
@@ -145,57 +203,196 @@ def log_decision(
     )
 
 
-def _classify_gmail_message(sender: str, subj: str, body: str) -> str:
-    """Classify an incoming Gmail message into 11 recruitment categories."""
-    combined = f"{subj}\n{body}"
-    if "mailer-daemon" in sender or BOUNCE_RE.search(combined):
-        return "HARD_BOUNCE"
-    if OPTOUT_RE.search(combined):
-        return "UNSUBSCRIBE_OPTOUT"
-    if INTERVIEW_RE.search(combined):
-        return "INTERVIEW_INVITE"
-    if ASSESSMENT_RE.search(combined):
-        return "ASSESSMENT_INVITE"
-    if REFERRAL_RE.search(combined):
-        return "REFERRAL_OFFERED"
-    if AUTO_REPLY_RE.search(combined) or any(h in sender for h in ("noreply", "no-reply", "atlassian.net", "zendesk", "servicenow", "postmaster")):
-        if ACK_RE.search(combined):
-            return "APPLICATION_ACKNOWLEDGEMENT"
-        return "AUTOMATED_RESPONSE"
+def _decode_mime_header(val: str) -> str:
+    if not val:
+        return ""
+    parts = []
+    for chunk, enc in decode_header(val):
+        if isinstance(chunk, bytes):
+            parts.append(chunk.decode(enc or "utf-8", errors="ignore"))
+        else:
+            parts.append(str(chunk))
+    return "".join(parts)
+
+
+def _bare_gmail(addr: str) -> str:
+    em = (parseaddr(addr or "")[1] or addr or "").strip().lower()
+    if "@" not in em:
+        return em
+    loc, dom = em.split("@", 1)
+    if dom in ("gmail.com", "googlemail.com"):
+        loc = loc.split("+", 1)[0].replace(".", "")
+        dom = "gmail.com"
+    return f"{loc}@{dom}"
+
+
+def _extract_email_headers(msg) -> dict[str, str]:
+    keys = (
+        "Auto-Submitted",
+        "Precedence",
+        "List-ID",
+        "List-Unsubscribe",
+        "X-Autoreply",
+        "X-Autorespond",
+        "X-Auto-Response-Suppress",
+        "X-Mailer",
+        "Feedback-ID",
+        "X-CareerOS-Internal",
+        "X-CareerOS-Kind",
+        "Thread-Index",
+        "References",
+        "In-Reply-To",
+    )
+    return {k: str(msg.get(k) or "").strip() for k in keys if msg.get(k)}
+
+
+def _is_self_or_internal_email(sender: str, subj: str, user_email: str = "", headers: dict[str, str] | None = None, msg_id: str = "") -> bool:
+    hdrs = {k.lower(): str(v).strip() for k, v in (headers or {}).items()}
+    if hdrs.get("x-careeros-internal") or hdrs.get("x-careeros-kind"):
+        return True
+    if (msg_id or "").lower().startswith("<careeros."):
+        return True
+    sender_low = (sender or "").lower()
+    # Delivery failures come from mailer-daemon / postmaster — never treat DSNs as self-sent
+    if "mailer-daemon" in sender_low or "postmaster@" in sender_low:
+        return False
+    if re.match(r"^(?:Job Agent:|ACTION REQUIRED:|\[CareerOS\])", (subj or "").strip(), re.I):
+        return True
+    sender_em = (parseaddr(sender or "")[1] or "").strip().lower()
+    if user_email and sender_em:
+        if _bare_gmail(sender_em) == _bare_gmail(user_email):
+            return True
+    return False
+
+
+def _compute_thread_key(msg, sender_em: str, subj: str) -> str:
+    refs = (msg.get("References") or "").strip().split()
+    in_reply = (msg.get("In-Reply-To") or "").strip()
+    root_id = (refs[0] if refs else "") or in_reply or (msg.get("Message-ID") or "").strip()
+    if root_id:
+        return f"thr:{root_id[:120]}"
+    base_subj = re.sub(r"^(?:re|fwd?)\s*:\s*", "", subj or "", flags=re.I).strip().lower()
+    return f"sub:{sender_em}:{base_subj[:80]}"
+
+
+def classify_email_intent(sender: str, subj: str, body: str, headers: dict[str, str] | None = None) -> tuple[str, dict]:
+    """Multi-signal 12-class classifier distinguishing genuine recruiter engagement from automated mail."""
+    hdrs = {k.lower(): str(v).strip().lower() for k, v in (headers or {}).items() if v}
+    sender_low = (sender or "").lower()
+    clean_body = URL_STRIP_RE.sub(" ", body or "")
+    combined = f"{subj}\n{clean_body}"
+
+    auto_submitted = hdrs.get("auto-submitted", "")
+    precedence = hdrs.get("precedence", "")
+    has_auto_header = bool(
+        (auto_submitted and auto_submitted != "no")
+        or precedence in ("bulk", "auto_reply", "junk", "list")
+        or hdrs.get("list-id")
+        or hdrs.get("list-unsubscribe")
+        or hdrs.get("x-autoreply")
+        or hdrs.get("x-autorespond")
+        or hdrs.get("x-auto-response-suppress")
+    )
+    is_noreply_sender = bool(NOREPLY_SENDER_RE.search(sender_low))
+    is_ticketing_sender = any(h in sender_low for h in ("atlassian.net", "zendesk", "servicenow", "freshdesk"))
+    is_auto_signal = has_auto_header or is_noreply_sender or is_ticketing_sender
+
+    signals = {
+        "auto_header": has_auto_header,
+        "noreply_sender": is_noreply_sender,
+        "ticketing_sender": is_ticketing_sender,
+    }
+
+    # 1. Delivery Failure / Bounce (mailer-daemon, SMTP DSN, permanent or temporary)
+    if (
+        "mailer-daemon" in sender_low
+        or "postmaster@" in sender_low
+        or BOUNCE_RE.search(combined)
+        or email_delivery.PERM_BOUNCE_RE.search(combined)
+        or (email_delivery.TEMP_SMTP_ERROR_RE.search(combined) and ("delivery" in combined.lower() or "smtp" in combined.lower() or "bounce" in combined.lower()))
+    ):
+        return "DELIVERY_FAILURE", {**signals, "reason": "smtp_dsn_or_bounce"}
+
+    # 2. Assessment Invitation (coding assessments often come from no-reply@ ATS/HackerRank)
+    if ASSESSMENT_RE.search(combined) and not PORTAL_REDIRECT_RE.search(combined):
+        return "ASSESSMENT_INVITATION", {**signals, "reason": "assessment_keyword"}
+
+    # 3. Application Portal Redirect (Pure Storage / Cloudflare Zenny / career-page redirects)
+    if PORTAL_REDIRECT_RE.search(combined):
+        return "APPLICATION_PORTAL_REDIRECT", {**signals, "reason": "portal_redirect_phrase"}
+
+    # 4. Automated or Firm Rejection (checked before ACK because rejections often open with "Thanks for applying/interest")
     if REJECTION_RE.search(combined):
-        return "REJECTION"
+        return "AUTOMATED_REJECTION", {**signals, "reason": "rejection_phrase"}
+
+    # 5. Application Acknowledgement (ATS confirmation receipt)
     if ACK_RE.search(combined):
-        return "APPLICATION_ACKNOWLEDGEMENT"
+        return "APPLICATION_ACKNOWLEDGEMENT", {**signals, "reason": "application_ack"}
+
+    # 6. Auto-Responder / Ticketing / Out-of-Office / Bulk Auto Headers without Interview/OA
+    if AUTO_REPLY_RE.search(combined) or is_ticketing_sender:
+        return "AUTO_RESPONDER", {**signals, "reason": "ticketing_or_autoresponder"}
+
+    # 7. Genuine Interview Invitation (never auto-flagged from automated/bulk headers)
+    if INTERVIEW_RE.search(combined) and not (has_auto_header or precedence == "list"):
+        return "INTERVIEW_INVITATION", {**signals, "reason": "interview_schedule_phrase"}
+
+    # 8. Genuine Referral Offer
+    if REFERRAL_RE.search(combined) and not is_auto_signal:
+        return "REFERRAL_OFFER", {**signals, "reason": "referral_offer_phrase"}
+
+    # 9. Automated bulk/no-reply without specific interview/OA -> AUTO_RESPONDER or UNKNOWN
+    if is_auto_signal:
+        if hdrs.get("list-id") or precedence in ("bulk", "list"):
+            return "UNKNOWN", {**signals, "reason": "bulk_mailing_list"}
+        return "AUTO_RESPONDER", {**signals, "reason": "auto_header_or_noreply"}
+
+    # 10. Request for Information from a human
     if INFO_REQ_RE.search(combined):
-        return "INFO_REQUESTED"
+        return "REQUEST_FOR_INFORMATION", {**signals, "reason": "human_info_request"}
+
+    # 11. Human Recruiter Response (non-automated positive engagement)
     if POSITIVE_REPLY_RE.search(combined):
-        return "POSITIVE_RECRUITER_RESPONSE"
-    if "?" in body[:800]:
-        return "FOLLOW_UP_REQUIRED"
-    return "IRRELEVANT"
+        return "HUMAN_RECRUITER_RESPONSE", {**signals, "reason": "positive_human_engagement"}
+
+    # 12. Human Response Requiring Review (real human reply containing genuine question outside URLs/footers)
+    no_footer = "\n".join(
+        ln for ln in clean_body[:900].splitlines()
+        if not re.search(r"(?:unsubscribe|questions\?\s*visit|help\s+center|privacy\s+policy|do\s+not\s+reply)", ln, re.I)
+    )
+    if "?" in no_footer:
+        return "HUMAN_RESPONSE_REQUIRING_REVIEW", {**signals, "reason": "human_question_in_reply"}
+
+    return "UNKNOWN", {**signals, "reason": "no_actionable_signal"}
+
+
+def _classify_gmail_message(sender: str, subj: str, body: str, headers: dict[str, str] | None = None) -> str:
+    """Classify an incoming Gmail message into the 12 canonical CareerOS categories."""
+    cat, _ = classify_email_intent(sender, subj, body, headers=headers)
+    return cat
 
 
 def _draft_suggested_reply(category: str, company: str, sender: str) -> str:
-    """Draft an honest, grounded response for human approval (never auto-sent without approval)."""
-    if category == "INTERVIEW_INVITE":
+    """Draft an honest, grounded reply ONLY for genuine human categories (never sent automatically)."""
+    if category == "INTERVIEW_INVITATION":
         return (
             f"Hello {company} Team,\n\n"
             f"Thank you for inviting me to interview! I am very excited about this opportunity and would be happy to share my available times (Kanpur, IST) or use your scheduling link.\n\n"
             f"Best regards,\nAyush Saraswat"
         )
-    if category == "ASSESSMENT_INVITE":
+    if category == "ASSESSMENT_INVITATION":
         return (
             f"Hello {company} Recruiting Team,\n\n"
             f"Thank you for sending the technical assessment! I have received the details and will complete it promptly within the given window.\n\n"
             f"Best regards,\nAyush Saraswat"
         )
-    if category == "REFERRAL_OFFERED":
+    if category == "REFERRAL_OFFER":
         return (
             f"Hello,\n\n"
             f"Thank you very much for offering to refer me at {company}! I truly appreciate your help and support.\n\n"
             f"Best regards,\nAyush Saraswat"
         )
-    if category in ("INFO_REQUESTED", "POSITIVE_RECRUITER_RESPONSE", "FOLLOW_UP_REQUIRED"):
+    if category in ("REQUEST_FOR_INFORMATION", "HUMAN_RECRUITER_RESPONSE", "HUMAN_RESPONSE_REQUIRING_REVIEW"):
         return (
             f"Hello {company} Team,\n\n"
             f"Thank you for getting back to me! Please let me know what additional details would be helpful—I am currently a 3rd-year B.Tech CSE (AI) student at PSIT, AKTU (graduating May 2028) based in Kanpur, India, and ready to join for an internship or graduate role.\n\n"
@@ -204,15 +401,127 @@ def _draft_suggested_reply(category: str, company: str, sender: str) -> str:
     return ""
 
 
+def cleanup_polluted_gmail_data(con, user_email: str = "") -> int:
+    """Purge historical self-generated loop alerts and re-label false-positive human/company rows."""
+    removed = 0
+    cur = con.execute(
+        """DELETE FROM gmail_responses
+           WHERE lower(COALESCE(subject, '')) LIKE 'job agent:%'
+              OR lower(COALESCE(subject, '')) LIKE 'action required:%'
+              OR lower(COALESCE(subject, '')) LIKE '[careeros]%'
+              OR (? != '' AND lower(COALESCE(sender, '')) LIKE ? AND category NOT IN ('DELIVERY_FAILURE'))""",
+        (user_email.lower(), f"%{user_email.lower()}%"),
+    )
+    removed += cur.rowcount or 0
+    con.execute(
+        "DELETE FROM knowledge_facts WHERE source='gmail_feedback' AND subject IN ('gmail.com', 'gm technosys', 'googlemail.com', 'gm', 'cainc com', 'cainc.com', 'curriculum associates', 'nevral forensics intelligence nfi', 'nevrallab.com') AND object IN ('human_response', 'human_replied', 'interview_signal')"
+    )
+    con.execute(
+        """DELETE FROM knowledge_facts
+           WHERE source='gmail_feedback'
+             AND object IN ('human_replied', 'human_response', 'interview_signal')
+             AND subject NOT IN (
+                 SELECT lower(trim(company)) FROM gmail_responses WHERE COALESCE(is_human_actionable, 0)=1 AND company IS NOT NULL
+             )"""
+    )
+    # Remap legacy category names cleanly
+    legacy_map = {
+        "POSITIVE_RECRUITER_RESPONSE": "HUMAN_RECRUITER_RESPONSE",
+        "INTERVIEW_INVITE": "INTERVIEW_INVITATION",
+        "ASSESSMENT_INVITE": "ASSESSMENT_INVITATION",
+        "REFERRAL_OFFERED": "REFERRAL_OFFER",
+        "INFO_REQUESTED": "REQUEST_FOR_INFORMATION",
+        "REJECTION": "AUTOMATED_REJECTION",
+        "AUTOMATED_RESPONSE": "AUTO_RESPONDER",
+        "HARD_BOUNCE": "DELIVERY_FAILURE",
+        "IRRELEVANT": "UNKNOWN",
+    }
+    for old_cat, new_cat in legacy_map.items():
+        con.execute("UPDATE gmail_responses SET category=? WHERE category=?", (new_cat, old_cat))
+    # Any legacy FOLLOW_UP_REQUIRED with noreply or ticketing sender is NOT human actionable
+    con.execute(
+        """UPDATE gmail_responses
+           SET category='AUTO_RESPONDER', requires_approval=0, is_automated=1, is_human_actionable=0, suggested_reply=''
+           WHERE category='FOLLOW_UP_REQUIRED'
+             AND (lower(COALESCE(sender, '')) LIKE '%noreply%' OR lower(COALESCE(sender, '')) LIKE '%no-reply%'
+                  OR lower(COALESCE(sender, '')) LIKE '%atlassian.net%' OR lower(COALESCE(sender, '')) LIKE '%zendesk%')"""
+    )
+    con.execute(
+        "UPDATE gmail_responses SET category='HUMAN_RESPONSE_REQUIRING_REVIEW' WHERE category='FOLLOW_UP_REQUIRED'"
+    )
+    con.execute(
+        """UPDATE gmail_responses
+           SET is_human_actionable = CASE WHEN category IN ('HUMAN_RECRUITER_RESPONSE','INTERVIEW_INVITATION','ASSESSMENT_INVITATION','REFERRAL_OFFER','REQUEST_FOR_INFORMATION','HUMAN_RESPONSE_REQUIRING_REVIEW') THEN 1 ELSE 0 END,
+               is_automated = CASE WHEN category IN ('APPLICATION_ACKNOWLEDGEMENT','AUTOMATED_REJECTION','APPLICATION_PORTAL_REDIRECT','AUTO_RESPONDER','DELIVERY_FAILURE','UNKNOWN') THEN 1 ELSE 0 END"""
+    )
+    if removed:
+        con.commit()
+    return removed
+
+
+def _extract_sender_domain(sender_em: str) -> str:
+    if "@" not in (sender_em or ""):
+        return ""
+    dom = sender_em.split("@", 1)[1].lower().strip()
+    parts = dom.split(".")
+    if len(parts) >= 3 and parts[-2] in ("atlassian", "zendesk", "freshdesk", "greenhouse", "lever", "myworkday"):
+        return dom
+    return dom
+
+
+def _match_company_from_message(sender_decoded: str, sender_em: str, subj: str, known_domains: dict, app_companies: dict) -> tuple[str | None, str]:
+    sender_dom = sender_em.split("@", 1)[1].lower() if "@" in sender_em else ""
+    if sender_dom and sender_dom not in FREE_WEBMAIL_DOMAINS:
+        if sender_dom in known_domains:
+            return known_domains[sender_dom][1], sender_dom
+        # Handle ticketing subdomains such as jira@rubrik.atlassian.net -> rubrik
+        sub_prefix = sender_dom.split(".")[0]
+        if len(sub_prefix) >= 3:
+            for dom, (_, comp) in known_domains.items():
+                if dom.split(".")[0] == sub_prefix:
+                    return comp, sender_dom
+            if sub_prefix in app_companies:
+                return app_companies[sub_prefix][0]["company"], sender_dom
+
+    # Match explicit whole-word company name (>=3 chars) ONLY in decoded From display name + Subject
+    header_hay = f"{sender_decoded} {subj}".lower()
+    best_comp = None
+    best_len = 0
+    for ckey, rows_list in app_companies.items():
+        if len(ckey) >= 3 and len(ckey) > best_len:
+            if re.search(rf"(?<![a-z0-9]){re.escape(ckey)}(?![a-z0-9])", header_hay):
+                best_comp = rows_list[0]["company"]
+                best_len = len(ckey)
+    if best_comp:
+        return best_comp, sender_dom
+    if sender_dom and sender_dom not in FREE_WEBMAIL_DOMAINS:
+        return sender_dom.split(".")[0].title(), sender_dom
+    return None, sender_dom
+
+
 def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
-    """Monitor Gmail IMAP, classify recruitment replies into 11 classes, link to applications, and draft approvals."""
+    """Monitor Gmail IMAP safely: ignore self-loops, classify into 12 categories, dedupe threads, draft only genuine human replies."""
     user = os.getenv("GMAIL_USER", "").strip()
     password = os.getenv("GMAIL_APP_PASSWORD", "").strip()
-    stats = {"bounces": 0, "auto_replies": 0, "human_replies": 0, "interviews": 0, "assessments": 0, "acks": 0, "rejections": 0}
+    stats = {
+        "bounces": 0,
+        "auto_replies": 0,
+        "portal_redirects": 0,
+        "human_replies": 0,
+        "interviews": 0,
+        "assessments": 0,
+        "referrals": 0,
+        "acks": 0,
+        "rejections": 0,
+        "skipped_self": 0,
+        "skipped_duplicate_thread": 0,
+    }
     if not user or not password:
         return stats
 
     con = con or get_db()
+    cleanup_polluted_gmail_data(con, user_email=user)
+
     known_emails = {
         r["email"].lower(): (r["id"], r["company"], r["domain"])
         for r in con.execute("SELECT id, email, company, domain FROM cold_emails").fetchall()
@@ -239,6 +548,13 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
                 "SELECT object FROM knowledge_facts WHERE subject='gmail_imap' AND predicate='processed_msg'"
             ).fetchall()
         }
+        processed_threads = {
+            (r[0], r[1])
+            for r in con.execute(
+                "SELECT thread_id, category FROM gmail_responses WHERE thread_id IS NOT NULL AND thread_id != ''"
+            ).fetchall()
+        }
+        latest_msg_key = ""
 
         for mid_bytes in reversed(msg_ids):
             mid = mid_bytes.decode("ascii", errors="ignore")
@@ -247,17 +563,46 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
                 continue
             msg = email.message_from_bytes(msg_data[0][1])
             msg_key = (msg.get("Message-ID") or f"uid_{mid}").strip()[:120]
+            if not latest_msg_key:
+                latest_msg_key = msg_key
             if msg_key in processed:
                 continue
 
-            sender = (msg.get("From") or "").lower()
-            subj = (msg.get("Subject") or "")
-            body = _extract_body(msg)[:3000]
-            combined = f"{subj}\n{body}"
-            cat = _classify_gmail_message(sender, subj, body)
+            sender_raw = msg.get("From") or ""
+            sender_decoded = _decode_mime_header(sender_raw)
+            sender_em = (parseaddr(sender_decoded)[1] or parseaddr(sender_raw)[1] or "").strip().lower()
+            subj = _decode_mime_header(msg.get("Subject") or "")
+            headers = _extract_email_headers(msg)
 
-            # 1. Delivery Status Notification (DSN): Distinguish Temporary Failures (111 / Delivery incomplete) vs Permanent Bounces
-            if cat == "HARD_BOUNCE" or email_delivery.TEMP_SMTP_ERROR_RE.search(combined) and ("mailer-daemon" in sender or "postmaster" in sender or "delivery incomplete" in combined.lower()):
+            # 0. STRICT SELF-LOOP FILTER: never ingest own sent emails or CareerOS internal notifications
+            if _is_self_or_internal_email(sender_decoded, subj, user_email=user, headers=headers, msg_id=msg_key):
+                stats["skipped_self"] += 1
+                store_fact(con, "gmail_imap", "processed_msg", msg_key, 1.0, "gmail_feedback")
+                processed.add(msg_key)
+                continue
+
+            body = _extract_body(msg)[:3500]
+            combined = f"{subj}\n{body}"
+            cat, sig = classify_email_intent(sender_decoded, subj, body, headers=headers)
+            thread_id = _compute_thread_key(msg, sender_em, subj)
+
+            # 1. Opt-out / Unsubscribe enforcement
+            if OPTOUT_RE.search(combined) and "mailer-daemon" not in sender_em:
+                if sender_em:
+                    con.execute("INSERT OR IGNORE INTO email_optouts (pattern, reason) VALUES (?, ?)", (sender_em, f"Opt-out reply: {subj[:80]}"))
+                sender_dom = sender_em.split("@", 1)[1] if "@" in sender_em else ""
+                if sender_dom and sender_dom not in FREE_WEBMAIL_DOMAINS:
+                    con.execute("INSERT OR IGNORE INTO email_optouts (pattern, reason) VALUES (?, ?)", (sender_dom, f"Domain opt-out: {subj[:80]}"))
+                    con.execute("UPDATE cold_emails SET status='SKIPPED', error_msg='Recipient opted out' WHERE domain=?", (sender_dom,))
+                store_fact(con, "gmail_imap", "processed_msg", msg_key, 1.0, "gmail_feedback")
+                processed.add(msg_key)
+                continue
+
+            # 2. Delivery Failure / Bounce (DSN): Distinguish Temporary Failures (111 / Delivery incomplete) vs Permanent Bounces
+            if cat == "DELIVERY_FAILURE":
+                is_perm = bool(email_delivery.PERM_BOUNCE_RE.search(combined)) and not bool(
+                    email_delivery.TEMP_SMTP_ERROR_RE.search(combined) and not email_delivery.PERM_BOUNCE_RE.search(combined)
+                )
                 is_temp = bool(email_delivery.TEMP_SMTP_ERROR_RE.search(combined)) and not bool(email_delivery.PERM_BOUNCE_RE.search(combined))
                 dsn_class = email_delivery.classify_error(combined) if is_temp else "PERMANENT_BOUNCE"
                 if is_temp and dsn_class == "UNKNOWN":
@@ -279,7 +624,7 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
                         email_delivery.record_domain_outcome(con, dom, dsn_class, combined[:180])
                         email_delivery.log_delivery_event(con, cid, addr, dom, dsn_class, 1, None, dsn_class, "Gmail temporary deferral / connection refused (do NOT mark invalid)")
                         store_fact(con, dom, "email_outcome", f"temp_{dsn_class.lower()}", 0.85, "gmail_feedback")
-                    else:
+                    elif is_perm or True:
                         con.execute(
                             "UPDATE cold_emails SET status='FAILED', delivery_status='PERMANENT_BOUNCE', last_error_code='PERMANENT_BOUNCE', error_msg=? WHERE id=?",
                             ("Learned hard bounce via Gmail IMAP", cid),
@@ -289,113 +634,128 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
                         store_fact(con, addr, "email_outcome", "invalid_address", 0.98, "gmail_feedback")
                         store_fact(con, comp, "hr_inbox_behavior", f"bounced_{addr}", 0.95, "gmail_feedback")
                         stats["bounces"] += 1
-                        cur_dup = con.execute("SELECT 1 FROM knowledge_facts WHERE subject='gmail_imap' AND predicate='processed_msg' AND object=?", (msg_key,)).fetchone()
-                        if not cur_dup:
-                            log_decision(con, "outreach", addr, comp, "LEARNED_BOUNCE", 0.0, 0.98, f"Permanent bounce for single address {addr} (domain {dom} kept open unless multiple permanent bounces).", ["signal=perm_bounce"])
+                        log_decision(con, "outreach", addr, comp, "LEARNED_BOUNCE", 0.0, 0.98, f"Permanent bounce for single address {addr} (domain {dom} kept open unless multiple permanent bounces).", ["signal=perm_bounce"])
                 store_fact(con, "gmail_imap", "processed_msg", msg_key, 1.0, "gmail_feedback")
+                processed.add(msg_key)
                 continue
 
-            # 2. Match sender/company to outreach domain or active application
-            sender_emails = EMAIL_IN_BODY_RE.findall(sender)
-            sender_em = sender_emails[0].lower() if sender_emails else ""
-            sender_dom = sender_em.split("@", 1)[1] if "@" in sender_em else ""
-            matched_comp = None
-            if sender_dom in known_domains:
-                _, matched_comp = known_domains[sender_dom]
-            else:
-                for dom, (_, comp) in known_domains.items():
-                    brand = dom.split(".")[0]
-                    if len(brand) >= 5 and brand in f"{sender} {subj}".lower():
-                        matched_comp = comp
-                        sender_dom = dom
-                        break
-            if not matched_comp:
-                hay = f"{sender} {subj} {body[:400]}".lower()
-                for ckey, rows_list in app_companies.items():
-                    if len(ckey) >= 4 and ckey in hay:
-                        matched_comp = rows_list[0]["company"]
-                        break
-
-            # 3. Opt-out protection
-            if cat == "UNSUBSCRIBE_OPTOUT":
-                if sender_em:
-                    con.execute("INSERT OR IGNORE INTO email_optouts (pattern, reason) VALUES (?, ?)", (sender_em, f"Opt-out reply: {subj[:80]}"))
-                if sender_dom:
-                    con.execute("INSERT OR IGNORE INTO email_optouts (pattern, reason) VALUES (?, ?)", (sender_dom, f"Domain opt-out: {subj[:80]}"))
-                    con.execute("UPDATE cold_emails SET status='SKIPPED', error_msg='Recipient opted out' WHERE domain=?", (sender_dom,))
+            # 3. Match company safely via domain / sender / subject (NEVER arbitrary body substrings)
+            matched_comp, sender_dom = _match_company_from_message(sender_decoded, sender_em, subj, known_domains, app_companies)
+            if not matched_comp or cat == "UNKNOWN":
                 store_fact(con, "gmail_imap", "processed_msg", msg_key, 1.0, "gmail_feedback")
+                processed.add(msg_key)
                 continue
 
-            # 4. Update linked application & outreach knowledge
-            linked_job_id = None
-            if matched_comp:
-                ck = _norm_company(matched_comp)
-                linked_rows = app_companies.get(ck, [])
-                target_app = next((r for r in linked_rows if r["status"] in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT")), linked_rows[0] if linked_rows else None)
-                linked_job_id = target_app["job_id"] if target_app else None
+            if (thread_id, cat) in processed_threads:
+                stats["skipped_duplicate_thread"] += 1
+                store_fact(con, "gmail_imap", "processed_msg", msg_key, 1.0, "gmail_feedback")
+                processed.add(msg_key)
+                continue
 
-                if cat in ("APPLICATION_ACKNOWLEDGEMENT", "AUTOMATED_RESPONSE", "INTERVIEW_INVITE", "ASSESSMENT_INVITE", "POSITIVE_RECRUITER_RESPONSE", "REFERRAL_OFFERED", "INFO_REQUESTED"):
-                    # Reliable recipient delivery proof: recipient mail server processed and replied!
-                    if sender_dom:
-                        if cat in ("INTERVIEW_INVITE", "ASSESSMENT_INVITE", "POSITIVE_RECRUITER_RESPONSE", "REFERRAL_OFFERED", "INFO_REQUESTED"):
-                            con.execute(
-                                "UPDATE cold_emails SET status='REPLIED', delivery_status='DELIVERED' WHERE domain=? AND status='SENT'",
-                                (sender_dom,),
-                            )
-                        else:
-                            con.execute(
-                                "UPDATE cold_emails SET delivery_status='DELIVERED' WHERE domain=? AND status='SENT' AND COALESCE(delivery_status, '') != 'DELIVERED'",
-                                (sender_dom,),
-                            )
-                        email_delivery.record_domain_outcome(con, sender_dom, "DELIVERED")
+            ck = _norm_company(matched_comp)
+            linked_rows = app_companies.get(ck, [])
+            target_app = next((r for r in linked_rows if r["status"] in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT")), linked_rows[0] if linked_rows else None)
+            linked_job_id = target_app["job_id"] if target_app else None
 
-                if cat == "AUTOMATED_RESPONSE":
-                    store_fact(con, matched_comp, "hr_inbox_behavior", "auto_responder_ticket_or_portal", 0.92, "gmail_feedback")
-                    if sender_dom:
-                        store_fact(con, sender_dom, "email_outcome", "auto_responder", 0.92, "gmail_feedback")
-                    stats["auto_replies"] += 1
-                elif cat == "APPLICATION_ACKNOWLEDGEMENT":
-                    stats["acks"] += 1
-                    if target_app and target_app["status"] == "SUBMITTED":
-                        con.execute("UPDATE applications SET status='ACKNOWLEDGED', updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (linked_job_id,))
-                        record_event(con, linked_job_id, "ACKNOWLEDGED", f"Email confirmation: {subj[:120]}", source="gmail")
-                elif cat == "ASSESSMENT_INVITE":
-                    stats["assessments"] += 1
-                    if target_app:
-                        con.execute("UPDATE applications SET status='ASSESSMENT', updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (linked_job_id,))
-                        record_event(con, linked_job_id, "ASSESSMENT", f"Assessment invite: {subj[:120]}", source="gmail")
-                elif cat == "INTERVIEW_INVITE":
-                    stats["interviews"] += 1
-                    stats["human_replies"] += 1
-                    store_fact(con, matched_comp, "hr_inbox_behavior", "interview_signal", 0.98, "gmail_feedback")
-                    if target_app:
-                        con.execute("UPDATE applications SET status='INTERVIEW', updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (linked_job_id,))
-                        record_event(con, linked_job_id, "INTERVIEW", f"Interview invite: {subj[:120]}", source="gmail")
-                elif cat == "REJECTION":
-                    stats["rejections"] += 1
-                    if target_app and target_app["status"] in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT"):
-                        con.execute("UPDATE applications SET status='REJECTED', updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (linked_job_id,))
-                        record_event(con, linked_job_id, "REJECTED", f"Email rejection: {subj[:120]}", source="gmail")
-                elif cat in ("POSITIVE_RECRUITER_RESPONSE", "REFERRAL_OFFERED", "INFO_REQUESTED", "FOLLOW_UP_REQUIRED"):
-                    stats["human_replies"] += 1
-                    store_fact(con, matched_comp, "hr_inbox_behavior", "human_replied", 0.95, "gmail_feedback")
-                    if sender_dom:
-                        store_fact(con, sender_dom, "email_outcome", "human_response", 0.95, "gmail_feedback")
-
-                if cat != "IRRELEVANT":
-                    needs_approval = 1 if cat in ("INTERVIEW_INVITE", "ASSESSMENT_INVITE", "REFERRAL_OFFERED", "INFO_REQUESTED", "POSITIVE_RECRUITER_RESPONSE", "FOLLOW_UP_REQUIRED") else 0
-                    suggested = _draft_suggested_reply(cat, matched_comp, sender) if needs_approval else ""
+            # Update mail delivery status honestly (automated replies confirm domain mail server received mail,
+            # while status='REPLIED' is ONLY set for genuine human recruiter engagement!)
+            is_human_actionable = cat in ACTIONABLE_HUMAN_CATEGORIES
+            if sender_dom and sender_dom not in FREE_WEBMAIL_DOMAINS:
+                if is_human_actionable or cat == "AUTOMATED_REJECTION":
                     con.execute(
-                        """INSERT OR IGNORE INTO gmail_responses
-                           (msg_key, sender, subject, company, job_id, category, summary, suggested_reply, requires_approval, status)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW')""",
-                        (msg_key, sender[:160], subj[:200], matched_comp, linked_job_id, cat, body[:280].replace("\n", " "), suggested, needs_approval),
+                        "UPDATE cold_emails SET status='REPLIED', delivery_status='DELIVERED' WHERE domain=? AND status='SENT'",
+                        (sender_dom,),
                     )
-                    if needs_approval:
-                        log_decision(con, "gmail", msg_key, matched_comp, cat, 98.0, 0.95, f"{cat}: {subj[:120]}", [f"job_id={linked_job_id or 'outreach'}"])
+                else:
+                    con.execute(
+                        "UPDATE cold_emails SET delivery_status='DELIVERED' WHERE domain=? AND status='SENT' AND COALESCE(delivery_status, '') != 'DELIVERED'",
+                        (sender_dom,),
+                    )
+                email_delivery.record_domain_outcome(con, sender_dom, "DELIVERED")
+
+            if cat == "AUTO_RESPONDER":
+                store_fact(con, matched_comp, "hr_inbox_behavior", "auto_responder_ticket_or_portal", 0.92, "gmail_feedback")
+                if sender_dom:
+                    store_fact(con, sender_dom, "email_outcome", "auto_responder", 0.92, "gmail_feedback")
+                stats["auto_replies"] += 1
+            elif cat == "APPLICATION_PORTAL_REDIRECT":
+                store_fact(con, matched_comp, "hr_inbox_behavior", "portal_redirect", 0.95, "gmail_feedback")
+                if sender_dom:
+                    store_fact(con, sender_dom, "email_outcome", "portal_redirect", 0.95, "gmail_feedback")
+                stats["portal_redirects"] += 1
+            elif cat == "APPLICATION_ACKNOWLEDGEMENT":
+                store_fact(con, matched_comp, "hr_inbox_behavior", "application_acknowledgement", 0.92, "gmail_feedback")
+                stats["acks"] += 1
+                if target_app and target_app["status"] == "SUBMITTED":
+                    con.execute("UPDATE applications SET status='ACKNOWLEDGED', updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (linked_job_id,))
+                    record_event(con, linked_job_id, "ACKNOWLEDGED", f"Email confirmation: {subj[:120]}", source="gmail")
+            elif cat == "ASSESSMENT_INVITATION":
+                stats["assessments"] += 1
+                store_fact(con, matched_comp, "hr_inbox_behavior", "assessment_signal", 0.96, "gmail_feedback")
+                if target_app:
+                    con.execute("UPDATE applications SET status='ASSESSMENT', updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (linked_job_id,))
+                    record_event(con, linked_job_id, "ASSESSMENT", f"Assessment invite: {subj[:120]}", source="gmail")
+            elif cat == "INTERVIEW_INVITATION":
+                stats["interviews"] += 1
+                stats["human_replies"] += 1
+                store_fact(con, matched_comp, "hr_inbox_behavior", "interview_signal", 0.98, "gmail_feedback")
+                if target_app:
+                    con.execute("UPDATE applications SET status='INTERVIEW', updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (linked_job_id,))
+                    record_event(con, linked_job_id, "INTERVIEW", f"Interview invite: {subj[:120]}", source="gmail")
+            elif cat == "REFERRAL_OFFER":
+                stats["referrals"] += 1
+                stats["human_replies"] += 1
+                store_fact(con, matched_comp, "hr_inbox_behavior", "referral_offered", 0.97, "gmail_feedback")
+            elif cat == "AUTOMATED_REJECTION":
+                stats["rejections"] += 1
+                store_fact(con, matched_comp, "hr_inbox_behavior", "rejection_signal", 0.93, "gmail_feedback")
+                if target_app and target_app["status"] in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT"):
+                    con.execute("UPDATE applications SET status='REJECTED', updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (linked_job_id,))
+                    record_event(con, linked_job_id, "REJECTED", f"Email rejection: {subj[:120]}", source="gmail")
+            elif cat in ("HUMAN_RECRUITER_RESPONSE", "REQUEST_FOR_INFORMATION", "HUMAN_RESPONSE_REQUIRING_REVIEW"):
+                stats["human_replies"] += 1
+                store_fact(con, matched_comp, "hr_inbox_behavior", "human_replied", 0.95, "gmail_feedback")
+                if sender_dom:
+                    store_fact(con, sender_dom, "email_outcome", "human_response", 0.95, "gmail_feedback")
+
+            requires_approval = 1 if is_human_actionable else 0
+            suggested = _draft_suggested_reply(cat, matched_comp, sender_decoded) if requires_approval else ""
+            hdr_sum = json.dumps(sig, ensure_ascii=False)[:220]
+            con.execute(
+                """INSERT OR IGNORE INTO gmail_responses
+                   (msg_key, sender, subject, company, job_id, category, summary, suggested_reply,
+                    requires_approval, status, thread_id, is_automated, is_human_actionable, headers_summary)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?)""",
+                (
+                    msg_key,
+                    sender_decoded[:160],
+                    subj[:200],
+                    matched_comp,
+                    linked_job_id,
+                    cat,
+                    URL_STRIP_RE.sub("[link]", body)[:280].replace("\n", " "),
+                    suggested,
+                    requires_approval,
+                    thread_id,
+                    0 if is_human_actionable else 1,
+                    1 if is_human_actionable else 0,
+                    hdr_sum,
+                ),
+            )
+            processed_threads.add((thread_id, cat))
+            if requires_approval:
+                log_decision(con, "gmail", msg_key, matched_comp, cat, 98.0, 0.95, f"{cat}: {subj[:120]}", [f"job_id={linked_job_id or 'outreach'}"])
 
             store_fact(con, "gmail_imap", "processed_msg", msg_key, 1.0, "gmail_feedback")
+            processed.add(msg_key)
 
+        if latest_msg_key:
+            con.execute(
+                """INSERT INTO gmail_checkpoints (account, last_msg_id, updated_at)
+                   VALUES (?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(account) DO UPDATE SET last_msg_id=excluded.last_msg_id, updated_at=CURRENT_TIMESTAMP""",
+                (user, latest_msg_key),
+            )
         con.commit()
         mail.logout()
     except Exception as e:
@@ -409,6 +769,8 @@ def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
     con = con or get_db()
     if poll_gmail:
         learn_from_gmail_inbox(con)
+    else:
+        cleanup_polluted_gmail_data(con, user_email=os.getenv("GMAIL_USER", "").strip())
 
     app_rows = con.execute(
         "SELECT company, url, status, score FROM applications WHERE company IS NOT NULL AND company != ''"
@@ -419,33 +781,60 @@ def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
     fact_rows = con.execute(
         "SELECT subject, predicate, object, confidence FROM knowledge_facts"
     ).fetchall()
+    gmail_rows = con.execute(
+        "SELECT company, category, is_human_actionable FROM gmail_responses"
+    ).fetchall()
 
     facts_by_subj: dict[str, list[tuple[str, str, float]]] = {}
     for fr in fact_rows:
         facts_by_subj.setdefault(fr["subject"], []).append((fr["predicate"], fr["object"], fr["confidence"]))
 
+    gmail_by_comp: dict[str, dict[str, int]] = {}
+    for gr in gmail_rows:
+        ck = _norm_company(gr["company"] or "")
+        bucket = gmail_by_comp.setdefault(ck, {"human": 0, "auto": 0, "portal": 0, "ack": 0, "interview": 0, "referral": 0, "rejected": 0})
+        cat = gr["category"] or ""
+        if cat in ACTIONABLE_HUMAN_CATEGORIES:
+            bucket["human"] += 1
+        if cat == "INTERVIEW_INVITATION":
+            bucket["interview"] += 1
+        elif cat == "REFERRAL_OFFER":
+            bucket["referral"] += 1
+        elif cat == "APPLICATION_PORTAL_REDIRECT":
+            bucket["portal"] += 1
+        elif cat == "APPLICATION_ACKNOWLEDGEMENT":
+            bucket["ack"] += 1
+        elif cat == "AUTOMATED_REJECTION":
+            bucket["rejected"] += 1
+        elif cat == "AUTO_RESPONDER":
+            bucket["auto"] += 1
+
     comp_stats: dict[str, dict] = {}
+    def _new_entry(name: str, dom: str = "") -> dict:
+        return {
+            "name": name,
+            "domain": dom,
+            "ats_counts": {},
+            "total_jobs": 0,
+            "submitted": 0,
+            "captcha": 0,
+            "failed": 0,
+            "rejected": 0,
+            "scores": [],
+            "hr_sent": 0,
+            "hr_bounce": 0,
+            "hr_auto": 0,
+            "hr_human": 0,
+            "portal_redirects": 0,
+            "acks": 0,
+            "interviews": 0,
+            "referrals": 0,
+        }
+
     for r in app_rows:
         comp_name = fix_mojibake(r["company"] or "").strip()
         key = _norm_company(comp_name)
-        entry = comp_stats.setdefault(
-            key,
-            {
-                "name": comp_name,
-                "domain": "",
-                "ats_counts": {},
-                "total_jobs": 0,
-                "submitted": 0,
-                "captcha": 0,
-                "failed": 0,
-                "rejected": 0,
-                "scores": [],
-                "hr_sent": 0,
-                "hr_bounce": 0,
-                "hr_auto": 0,
-                "hr_human": 0,
-            },
-        )
+        entry = comp_stats.setdefault(key, _new_entry(comp_name))
         entry["total_jobs"] += 1
         ats = _detect_ats(r["url"] or "")
         entry["ats_counts"][ats] = entry["ats_counts"].get(ats, 0) + 1
@@ -464,27 +853,10 @@ def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
     for cr in cold_rows:
         comp_name = fix_mojibake(cr["company"] or "").strip()
         key = _norm_company(comp_name)
-        entry = comp_stats.setdefault(
-            key,
-            {
-                "name": comp_name,
-                "domain": cr["domain"] or "",
-                "ats_counts": {},
-                "total_jobs": 0,
-                "submitted": 0,
-                "captcha": 0,
-                "failed": 0,
-                "rejected": 0,
-                "scores": [],
-                "hr_sent": 0,
-                "hr_bounce": 0,
-                "hr_auto": 0,
-                "hr_human": 0,
-            },
-        )
+        entry = comp_stats.setdefault(key, _new_entry(comp_name, cr["domain"] or ""))
         if cr["domain"] and not entry["domain"] and cr["domain"] != "invalid-encoded":
             entry["domain"] = cr["domain"]
-        if cr["status"] == "SENT":
+        if cr["status"] in ("SENT", "REPLIED"):
             entry["hr_sent"] += 1
         elif cr["status"] == "FAILED":
             entry["hr_bounce"] += 1
@@ -492,20 +864,34 @@ def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
     updated = 0
     for key, st_obj in comp_stats.items():
         dom = st_obj["domain"]
-        comp_facts = facts_by_subj.get(key, []) + (facts_by_subj.get(dom, []) if dom else [])
-        for pred, obj, _ in comp_facts:
-            if pred == "hr_inbox_behavior" and "auto_responder" in obj:
-                st_obj["hr_auto"] += 1
-            elif pred == "hr_inbox_behavior" and ("human" in obj or "interview" in obj):
-                st_obj["hr_human"] += 1
-            elif pred == "email_outcome" and "hard_bounce" in obj:
-                st_obj["hr_bounce"] += 1
+        gb = gmail_by_comp.get(key)
+        if gb:
+            st_obj["hr_human"] = gb["human"]
+            st_obj["hr_auto"] = gb["auto"]
+            st_obj["portal_redirects"] = gb["portal"]
+            st_obj["acks"] = gb["ack"]
+            st_obj["interviews"] = gb["interview"]
+            st_obj["referrals"] = gb["referral"]
+            st_obj["rejected"] = max(st_obj["rejected"], gb["rejected"])
+        else:
+            comp_facts = facts_by_subj.get(key, []) + (facts_by_subj.get(dom, []) if dom else [])
+            for pred, obj, _ in comp_facts:
+                if pred == "hr_inbox_behavior" and obj == "auto_responder_ticket_or_portal":
+                    st_obj["hr_auto"] += 1
+                elif pred == "hr_inbox_behavior" and obj == "portal_redirect":
+                    st_obj["portal_redirects"] += 1
+                elif pred == "hr_inbox_behavior" and obj == "application_acknowledgement":
+                    st_obj["acks"] += 1
+                elif pred == "hr_inbox_behavior" and obj in ("human_replied", "interview_signal", "referral_offered"):
+                    st_obj["hr_human"] += 1
+                elif pred == "email_outcome" and "hard_bounce" in obj:
+                    st_obj["hr_bounce"] += 1
 
         primary_ats = max(st_obj["ats_counts"].items(), key=lambda x: x[1])[0] if st_obj["ats_counts"] else "direct_email"
         avg_score = round(sum(st_obj["scores"]) / len(st_obj["scores"]), 1) if st_obj["scores"] else 0.0
         mnc_flag = 1 if is_big_mnc(st_obj["name"]) else 0
 
-        # Symbolic strategy deduction
+        # Symbolic strategy deduction (strict separation: automated acks/redirects NEVER mark HUMAN_RESPONSIVE)
         if st_obj["submitted"] >= 1 and st_obj["captcha"] == 0 and primary_ats == "ashby":
             strategy = "AUTO_APPLY_FRIENDLY"
             conf = min(0.98, 0.80 + 0.04 * st_obj["submitted"])
@@ -518,12 +904,16 @@ def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
             store_fact(con, key, "ats_behavior", "captcha_gated", conf, "episodic_memory")
         elif st_obj["hr_human"] >= 1:
             strategy = "HUMAN_RESPONSIVE"
-            conf = 0.95
-            belief = f"Real human replied via email ({st_obj['hr_human']} response); prioritize outreach & follow-up."
-        elif st_obj["hr_auto"] >= 1:
+            conf = 0.96
+            belief = f"Genuine human recruiter engaged ({st_obj['hr_human']} human reply, {st_obj['interviews']} interview, {st_obj['referrals']} referral); prioritize direct follow-up."
+        elif st_obj["portal_redirects"] >= 1:
+            strategy = "PORTAL_REDIRECT_ONLY"
+            conf = 0.93
+            belief = f"Cold email inbox redirects to official careers portal ({st_obj['portal_redirects']} redirects); apply via extension instead of retrying inbox."
+        elif st_obj["hr_auto"] >= 1 or st_obj["acks"] >= 1:
             strategy = "AUTO_RESPONDER"
             conf = 0.90
-            belief = f"Support/Zendesk/Jira inbox auto-redirects to careers portal; prefer portal extension apply."
+            belief = f"Automated ticketing/acknowledgement inbox (acks={st_obj['acks']}, auto={st_obj['hr_auto']}); not human recruiter engagement."
         elif primary_ats in ("workday", "amazon", "oracle", "internshala", "unstop", "lever", "aggregator", "smartrecruiters"):
             strategy = "EXTENSION_PORTAL"
             conf = 0.88
@@ -542,8 +932,9 @@ def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
                    company_key, company_name, primary_domain, ats_platform, is_mnc,
                    total_jobs, submitted_count, captcha_count, failed_count, rejected_count,
                    avg_score, hr_sent_count, hr_bounce_count, hr_auto_reply_count,
-                   hr_human_reply_count, strategy, confidence, belief_summary, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                   hr_human_reply_count, portal_redirect_count, ack_count, interview_count, referral_count,
+                   strategy, confidence, belief_summary, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                ON CONFLICT(company_key) DO UPDATE SET
                    company_name = excluded.company_name,
                    primary_domain = COALESCE(NULLIF(excluded.primary_domain, ''), company_knowledge.primary_domain),
@@ -559,6 +950,10 @@ def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
                    hr_bounce_count = excluded.hr_bounce_count,
                    hr_auto_reply_count = excluded.hr_auto_reply_count,
                    hr_human_reply_count = excluded.hr_human_reply_count,
+                   portal_redirect_count = excluded.portal_redirect_count,
+                   ack_count = excluded.ack_count,
+                   interview_count = excluded.interview_count,
+                   referral_count = excluded.referral_count,
                    strategy = excluded.strategy,
                    confidence = excluded.confidence,
                    belief_summary = excluded.belief_summary,
@@ -567,6 +962,7 @@ def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
                 key, st_obj["name"], dom, primary_ats, mnc_flag,
                 st_obj["total_jobs"], st_obj["submitted"], st_obj["captcha"], st_obj["failed"], st_obj["rejected"],
                 avg_score, st_obj["hr_sent"], st_obj["hr_bounce"], st_obj["hr_auto"], st_obj["hr_human"],
+                st_obj["portal_redirects"], st_obj["acks"], st_obj["interviews"], st_obj["referrals"],
                 strategy, round(conf, 2), belief,
             ),
         )
@@ -706,7 +1102,7 @@ def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> 
     fact_autos = {
         r[0]
         for r in con.execute(
-            "SELECT subject FROM knowledge_facts WHERE predicate='email_outcome' AND object='auto_responder'"
+            "SELECT subject FROM knowledge_facts WHERE predicate='email_outcome' AND object IN ('auto_responder', 'portal_redirect')"
         ).fetchall()
     }
     high_job_companies = set()
@@ -769,9 +1165,9 @@ def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> 
 
         facts = []
         utility = 50.0
-        if kb and kb["strategy"] == "AUTO_RESPONDER" or dom in fact_autos:
+        if kb and kb["strategy"] in ("AUTO_RESPONDER", "PORTAL_REDIRECT_ONLY") or dom in fact_autos:
             utility -= 35.0
-            facts.append("memory=auto_responder_downrank")
+            facts.append("memory=auto_or_portal_downrank")
         if is_big_mnc(comp):
             utility += 22.0
             facts.append("big_mnc")

@@ -601,10 +601,29 @@ try:
                     "status": st_val,
                 }
 
-    cold_sent_count = sum(1 for r in cold_rows if r["status"] == "SENT")
+    cold_sent_count = sum(1 for r in cold_rows if r["status"] in ("SENT", "REPLIED"))
     cold_queued_count = sum(1 for r in cold_rows if r["status"] == "QUEUED")
     cold_followup_count = sum(1 for r in cold_rows if ("followup_sent_at" in r.keys() and r["followup_sent_at"]))
-    human_responsive = [c for c in kb_companies if c["strategy"] == "HUMAN_RESPONSIVE" or (c["hr_human_reply_count"] or 0) > 0]
+    _human_cats = {
+        "HUMAN_RECRUITER_RESPONSE",
+        "INTERVIEW_INVITATION",
+        "ASSESSMENT_INVITATION",
+        "REFERRAL_OFFER",
+        "REQUEST_FOR_INFORMATION",
+        "HUMAN_RESPONSE_REQUIRING_REVIEW",
+    }
+    _clean_gmail_rows = [
+        g for g in gmail_resp_rows
+        if not re.match(r"^(?:job agent:|action required:|\[careeros\])", (g["subject"] or "").strip(), re.I)
+        and not (g["sender"] or "").lower().startswith("ayushsaraswat")
+    ]
+    _human_comp_keys = {_norm_comp(g["company"] or "") for g in _clean_gmail_rows if g["category"] in _human_cats}
+    human_responsive = [
+        c for c in kb_companies
+        if c["strategy"] == "HUMAN_RESPONSIVE"
+        and (c["hr_human_reply_count"] or 0) > 0
+        and _norm_comp(c["company_name"] or "") in _human_comp_keys
+    ]
     active_mnc_count = sum(
         1 for r in (manual_jobs + captcha_jobs + review_jobs)
         if is_mnc_company(r["company"] or "")
@@ -615,7 +634,11 @@ try:
     failed_attempts = sum(1 for r in rows if r["status"] in ("FAILED_SUBMIT", "FAILED_OTP"))
     success_rate = int(round(100 * len(submitted_jobs) / max(1, len(submitted_jobs) + failed_attempts)))
     interview_count = sum(1 for r in rows if r["status"] in ("INTERVIEW", "ASSESSMENT", "OFFER"))
-    pending_approvals = [g for g in gmail_resp_rows if g["requires_approval"] and g["status"] in ("NEW", "NOTIFIED")]
+    pending_approvals = [
+        g for g in _clean_gmail_rows
+        if (g["category"] in _human_cats) and g["requires_approval"] and g["status"] in ("NEW", "NOTIFIED")
+    ]
+    automated_inbox_rows = [g for g in _clean_gmail_rows if g["category"] not in _human_cats]
 
     if last_agent_run:
         r_state = last_agent_run["status"] or "IDLE"
@@ -973,7 +996,7 @@ try:
             st.link_button("📊 Open Google Sheet", GSHEET_URL, use_container_width=True)
 
         if pending_approvals:
-            with st.expander(f"🚨 Gmail Recruiter Responses Awaiting Your Approval ({len(pending_approvals)})", expanded=True):
+            with st.expander(f"🚨 Genuine Recruiter Conversations Awaiting Approval ({len(pending_approvals)})", expanded=True):
                 for gr in pending_approvals[:10]:
                     st.markdown(f"**[{gr['category']}] {fix_mojibake(gr['company'] or '')}** — `{gr['subject']}` (`{gr['sender']}`)")
                     st.caption(gr["summary"] or "")
@@ -982,6 +1005,10 @@ try:
                         sender_em_m = re.search(r"[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}", gr["sender"] or "")
                         if sender_em_m:
                             st.link_button("📤 Open Reply in Gmail", _gmail_compose_url(sender_em_m.group(0), f"Re: {gr['subject'] or ''}", gr["suggested_reply"]))
+        if automated_inbox_rows:
+            with st.expander(f"🤖 Automated Company Replies, Portal Redirects & Rejections ({len(automated_inbox_rows)} — No Action Required)", expanded=False):
+                for ar in automated_inbox_rows[:20]:
+                    st.caption(f"`{ar['category']}` · **{fix_mojibake(ar['company'] or '')}** — `{ar['subject']}` (`{ar['sender']}`)")
 
         of1, of2 = st.columns([1.4, 2])
         with of1:
@@ -1080,10 +1107,15 @@ try:
             conns = len(cold_by_comp.get(ck, []))
             with st.expander(f"{c['company_name']} — {c['strategy']} · {c['ats_platform']} · {int((c['confidence'] or 0) * 100)}%"):
                 st.markdown(f"**Belief:** {c['belief_summary']}")
+                ck_keys = set(c.keys())
+                p_red = c["portal_redirect_count"] if "portal_redirect_count" in ck_keys else 0
+                ack_c = c["ack_count"] if "ack_count" in ck_keys else 0
+                inv_c = c["interview_count"] if "interview_count" in ck_keys else 0
                 st.markdown(
                     f"**Jobs:** `{c['total_jobs']}` | **Submitted:** `{c['submitted_count']}` | "
                     f"**CAPTCHA:** `{c['captcha_count']}` | **HR Sent/Bounce/Human:** "
                     f"`{c['hr_sent_count']}` / `{c['hr_bounce_count']}` / `{c['hr_human_reply_count']}` | "
+                    f"**Portal/Ack/Intv:** `{p_red}` / `{ack_c}` / `{inv_c}` | "
                     f"**Connected Contacts:** `{conns}`"
                 )
                 if linked and linked["url"]:
