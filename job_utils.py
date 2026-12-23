@@ -58,10 +58,16 @@ SKILL_CATALOG = [
 ]
 
 
+def get_company_classification(company: str, url: str = "") -> dict:
+    """Resolve company to canonical P0..P4 priority, category, official portal, and is_mnc flag."""
+    import mnc_master
+    return mnc_master.classify_company(company, url=url)
+
+
 def is_big_mnc(company: str) -> bool:
-    """Return True if company name matches a known Big MNC or major global/India tech employer."""
-    comp = fix_mojibake(company or "").lower()
-    return any(m in comp for m in MNC_BRAND_HINTS)
+    """Return True strictly for verified P0/P1 Global MNC employers (never small startups)."""
+    import mnc_master
+    return mnc_master.is_mnc_company(company)
 
 
 EXPIRED_DESC_RE = re.compile(
@@ -153,10 +159,17 @@ def analyze_skill_match(title: str, description: str, profile: dict | None = Non
     return matched, extras
 
 # Word-boundary rules so "intern" never matches "internal" or "international".
+BATCH_2028_RE = re.compile(
+    r"\b(?:2028(?:\s+batch|\s+grad(?:uate|uating)?)?|2027/2028|pre[- ]?final\s+year|3rd\s+year|"
+    r"currently\s+pursuing\s+(?:a\s+)?(?:b\.?\s*tech|b\.?\s*e\.?|bachelor|undergraduate))\b",
+    re.IGNORECASE,
+)
+
 TECH_ROLE_RE = re.compile(
     r"\b("
     r"software|backend|back-end|java|python|spring|full[- ]?stack|web|"
-    r"platform|infrastructure|api|cloud|devops|distributed|systems|swe|sde|amts"
+    r"platform|infrastructure|api|cloud|devops|distributed|systems|swe|sde|amts|"
+    r"ai|ml|machine\s+learning|applied\s+ai"
     r")\b",
     re.IGNORECASE,
 )
@@ -326,21 +339,37 @@ def is_early_career(title: str) -> bool:
     return is_relevant_title(t) and bool(EARLY_CAREER_RE.search(t))
 
 
-def is_eligible_location(location: str, title: str = "", is_remote: bool = False) -> bool:
-    """Keep India and worldwide-remote roles; exclude explicitly US/UK/EU/other-country-only postings."""
+REMOTE_RESTRICTED_RE = re.compile(
+    r"(?:must\s+(?:be\s+)?(?:based|located|reside)\s+in\s+(?:the\s+)?(?:us|usa|united\s+states|uk|eu|europe|canada|germany)|"
+    r"us[- ]only|north\s+america\s+only|emea\s+only|uk\s+only|europe\s+only|"
+    r"work\s+authorization\s+in\s+the\s+(?:united\s+states|us|u\.s\.|uk|canada)|"
+    r"(?:pst|est|cst|cet)\s+time\s+zone\s+only)",
+    re.IGNORECASE,
+)
+
+
+def is_eligible_location(location: str, title: str = "", is_remote: bool = False, description: str = "") -> bool:
+    """Keep India & verified India-eligible worldwide-remote roles; never assume any remote role accepts India."""
     loc_norm = fix_mojibake(location or "").strip().lower()
     if loc_norm in ("na", "n/a"):
         return False
+    desc_clean = fix_mojibake(description or "")[:2000]
+    if desc_clean and REMOTE_RESTRICTED_RE.search(desc_clean) and not INDIA_OR_GLOBAL_LOC_RE.search(loc_norm):
+        return False
     combined = fix_mojibake(f"{location or ''} {title or ''}").strip()
     if not combined:
-        return bool(is_remote)
+        return bool(is_remote and not REMOTE_RESTRICTED_RE.search(desc_clean))
     if INDIA_OR_GLOBAL_LOC_RE.search(combined):
         return True
     if FOREIGN_ONSITE_RE.search(combined):
         return False
-    # Accept generic "Remote" or remote flags when no foreign country/city restriction is listed.
+    # Accept remote ONLY when India/Global/Anywhere/Work-from-Home India or generic Remote with no US/UK/EU-only text
     if is_remote or re.search(r"\bremote\b", combined, re.IGNORECASE):
-        return True
+        if desc_clean and REMOTE_RESTRICTED_RE.search(desc_clean):
+            return False
+        # Require either generic/unrestricted Remote or global/India marker; reject ambiguous country-locked remote
+        if re.search(r"\b(india|apac|worldwide|anywhere|global|remote)\b", combined, re.IGNORECASE):
+            return True
     return False
 
 

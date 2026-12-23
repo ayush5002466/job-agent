@@ -27,10 +27,13 @@ from job_utils import (
     analyze_skill_match,
     extract_job_age_days,
     fix_mojibake,
+    get_company_classification,
     is_big_mnc as is_mnc_company,
+    is_early_career,
     is_job_expired,
     load_profile,
 )
+import mnc_master
 
 GITHUB_REPO = os.getenv("GITHUB_REPO", "ayush5002466/job-agent")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
@@ -546,11 +549,22 @@ try:
         last_agent_run = con.execute("SELECT * FROM agent_runs ORDER BY id DESC LIMIT 1").fetchone()
         gmail_resp_rows = con.execute("SELECT * FROM gmail_responses ORDER BY id DESC LIMIT 40").fetchall()
         event_rows = con.execute("SELECT * FROM application_events ORDER BY id DESC LIMIT 500").fetchall()
+        mnc_master_rows = con.execute("SELECT * FROM mnc_companies ORDER BY CASE priority_tier WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, active_openings DESC, company_name ASC").fetchall()
+        referral_rows = con.execute("SELECT * FROM referrals ORDER BY id DESC LIMIT 120").fetchall()
     except Exception:
         health_rows = []
         last_agent_run = None
         gmail_resp_rows = []
         event_rows = []
+        mnc_master_rows = []
+        referral_rows = []
+
+    if not mnc_master_rows:
+        try:
+            mnc_master.sync_mnc_master_table(con)
+            mnc_master_rows = con.execute("SELECT * FROM mnc_companies ORDER BY CASE priority_tier WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, active_openings DESC, company_name ASC").fetchall()
+        except Exception:
+            mnc_master_rows = []
 
     events_by_job: dict[str, list] = {}
     for ev in event_rows:
@@ -565,30 +579,42 @@ try:
 
     open_role_by_comp: dict[str, dict] = {}
     job_age_cache: dict[str, int | None] = {}
-    manual_jobs, captcha_jobs, review_jobs, submitted_jobs = [], [], [], []
+    job_cls_cache: dict[str, dict] = {}
+    manual_jobs, needs_action_jobs, captcha_jobs, review_jobs, submitted_jobs, interview_jobs, rejected_jobs, expired_jobs = [], [], [], [], [], [], [], []
     fresh_24h_active = []
 
     for r in rows:
         st_val = r["status"] or "UNKNOWN"
         desc = r["description"] or ""
-        age = extract_job_age_days(desc, fallback_ts=r["created_at"])
+        pub_ts = r["published_at"] if "published_at" in r.keys() else None
+        age = extract_job_age_days(desc, fallback_ts=pub_ts)
         job_age_cache[r["job_id"]] = age
-        expired = is_job_expired(desc, fallback_ts=r["created_at"], max_age_days=21)
+        cls = get_company_classification(r["company"] or "", url=r["url"] or "")
+        job_cls_cache[r["job_id"]] = cls
+        expired = st_val == "EXPIRED" or is_job_expired(desc, fallback_ts=pub_ts or r["created_at"], max_age_days=21)
 
-        if st_val == "APPLY_ON_SITE":
+        if st_val == "EXPIRED" or (expired and st_val not in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER", "REJECTED")):
+            expired_jobs.append(r)
+        elif st_val == "APPLY_ON_SITE":
             manual_jobs.append(r)
+        elif st_val in ("UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION"):
+            needs_action_jobs.append(r)
         elif st_val == "NEEDS_MANUAL_CAPTCHA":
             captcha_jobs.append(r)
         elif st_val in ("AWAITING_APPROVAL", "DRAFTED", "IN_PROGRESS"):
             review_jobs.append(r)
-        elif st_val in ("SUBMITTED", "ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER"):
+        elif st_val in ("SUBMITTED", "ACKNOWLEDGED"):
             submitted_jobs.append(r)
+        elif st_val in ("ASSESSMENT", "INTERVIEW", "OFFER"):
+            interview_jobs.append(r)
+        elif st_val == "REJECTED":
+            rejected_jobs.append(r)
 
-        if st_val in ("APPLY_ON_SITE", "NEEDS_MANUAL_CAPTCHA", "AWAITING_APPROVAL", "DRAFTED") and not expired:
+        if st_val in ("APPLY_ON_SITE", "NEEDS_MANUAL_CAPTCHA", "AWAITING_APPROVAL", "DRAFTED", "UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION") and not expired:
             if age is not None and age <= 1 and (r["score"] or 0) >= 60:
                 fresh_24h_active.append(r)
             ck = _norm_comp(r["company"])
-            cand_rank = (0 if (age is not None and age <= 1) else (age if age is not None else 9), -(r["score"] or 0))
+            cand_rank = (0 if (age is not None and age <= 1) else (age if age is not None else 9), -mnc_master.priority_rank(cls["priority_tier"]), -(r["score"] or 0))
             prev = open_role_by_comp.get(ck)
             if (r["score"] or 0) >= 60 and (prev is None or cand_rank < prev["_rank"]):
                 open_role_by_comp[ck] = {
@@ -624,16 +650,30 @@ try:
         and (c["hr_human_reply_count"] or 0) > 0
         and _norm_comp(c["company_name"] or "") in _human_comp_keys
     ]
-    active_mnc_count = sum(
-        1 for r in (manual_jobs + captcha_jobs + review_jobs)
-        if is_mnc_company(r["company"] or "")
+    all_actionable = manual_jobs + needs_action_jobs + captcha_jobs + review_jobs
+    active_mnc_count = sum(1 for r in all_actionable if job_cls_cache[r["job_id"]]["is_mnc"])
+    mnc_monitored_total = sum(1 for m in mnc_master_rows if m["is_mnc"])
+    mnc_with_openings = sum(1 for m in mnc_master_rows if m["is_mnc"] and (m["active_openings"] or 0) > 0)
+    mnc_new_24h = sum(
+        1 for r in fresh_24h_active if job_cls_cache[r["job_id"]]["is_mnc"]
+    )
+    mnc_internships = sum(
+        1 for r in all_actionable
+        if job_cls_cache[r["job_id"]]["is_mnc"] and "intern" in (r["title"] or "").lower()
+    )
+    mnc_grad_roles = sum(
+        1 for r in all_actionable
+        if job_cls_cache[r["job_id"]]["is_mnc"]
+        and is_early_career(r["title"] or "")
+        and "intern" not in (r["title"] or "").lower()
     )
     monitored_total = len(health_rows)
     monitored_ok = sum(1 for h in health_rows if h["status"] == "OK")
     monitored_fail = sum(1 for h in health_rows if h["status"] == "ERROR")
     failed_attempts = sum(1 for r in rows if r["status"] in ("FAILED_SUBMIT", "FAILED_OTP"))
-    success_rate = int(round(100 * len(submitted_jobs) / max(1, len(submitted_jobs) + failed_attempts)))
-    interview_count = sum(1 for r in rows if r["status"] in ("INTERVIEW", "ASSESSMENT", "OFFER"))
+    total_submitted_and_interviews = len(submitted_jobs) + len(interview_jobs)
+    success_rate = int(round(100 * total_submitted_and_interviews / max(1, total_submitted_and_interviews + failed_attempts)))
+    interview_count = len(interview_jobs)
     pending_approvals = [
         g for g in _clean_gmail_rows
         if (g["category"] in _human_cats) and g["requires_approval"] and g["status"] in ("NEW", "NOTIFIED")
@@ -660,20 +700,20 @@ try:
     )
     k2.markdown(
         f'<div class="co-kpi"><div class="co-kpi-lbl">🎯 Actionable Queue</div>'
-        f'<div class="co-kpi-val">{len(manual_jobs) + len(captcha_jobs) + len(review_jobs)}</div>'
-        f'<div class="co-kpi-sub">{len(manual_jobs)} Portal · {len(captcha_jobs)} CAPTCHA · {len(review_jobs)} Auto</div></div>',
+        f'<div class="co-kpi-val">{len(all_actionable)}</div>'
+        f'<div class="co-kpi-sub">{len(manual_jobs)} Portal · {len(needs_action_jobs)} Manual · {len(captcha_jobs)} CAPTCHA · {len(review_jobs)} Auto</div></div>',
         unsafe_allow_html=True,
     )
     k3.markdown(
         f'<div class="co-kpi"><div class="co-kpi-lbl">✉️ Referral & Outreach</div>'
         f'<div class="co-kpi-val">{cold_sent_count} <span style="font-size:1rem;color:#38bdf8;">/ {cold_queued_count}q</span></div>'
-        f'<div class="co-kpi-sub">{cold_followup_count} 7d follow-ups · {len(pending_approvals)} reply drafts</div></div>',
+        f'<div class="co-kpi-sub">{len(referral_rows)} MNC referrals · {len(pending_approvals)} human drafts</div></div>',
         unsafe_allow_html=True,
     )
     k4.markdown(
         f'<div class="co-kpi"><div class="co-kpi-lbl">💬 Submitted & Interviews</div>'
-        f'<div class="co-kpi-val">{len(submitted_jobs)} <span style="font-size:1rem;color:#10b981;">· {interview_count} inv / {len(human_responsive)} rep</span></div>'
-        f'<div class="co-kpi-sub">{success_rate}% submit rate · {len(kb_companies)} cos profiled</div></div>',
+        f'<div class="co-kpi-val">{total_submitted_and_interviews} <span style="font-size:1rem;color:#10b981;">· {interview_count} inv / {len(human_responsive)} rep</span></div>'
+        f'<div class="co-kpi-sub">{mnc_monitored_total} MNCs tracked · {success_rate}% submit rate</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -693,9 +733,9 @@ try:
     # Unified Workspace Switcher
     SECTION_OPTIONS = [
         "⚡ Strike Hub",
-        f"🎯 Apply Studio ({len(manual_jobs) + len(captcha_jobs) + len(review_jobs)})",
+        f"🎯 Apply Studio ({len(all_actionable)})",
         f"✉️ Referral & Outreach ({cold_sent_count}s / {cold_queued_count}q)",
-        f"🧠 Knowledge Brain ({len(kb_companies)})",
+        f"🧠 Knowledge Brain ({len(mnc_master_rows) or len(kb_companies)})",
         "⚙️ Toolkit & Sync",
     ]
     active_section = st.radio("Workspace", SECTION_OPTIONS, horizontal=True, label_visibility="collapsed", key="careeros_nav")
@@ -706,19 +746,23 @@ try:
         ck = _norm_comp(company)
         score_val = j["score"] if j["score"] is not None else 0
         age = job_age_cache.get(j["job_id"])
+        cls = job_cls_cache.get(j["job_id"]) or get_company_classification(company, url=j["url"] or "")
+        tier = cls["priority_tier"]
         kb = kb_by_comp.get(ck)
         contacts = cold_by_comp.get(ck, [])
         strat = kb["strategy"] if kb else "EXPLORE"
         plat = _detect_platform(j)
 
         pills = []
+        tier_cls = "co-pill-fire" if tier == "P0" else ("co-pill-mnc" if tier == "P1" else ("co-pill-cyan" if tier == "P2" else "co-pill-muted"))
+        pills.append((tier_cls, tier))
         if age is not None and age <= 1:
             pills.append(("co-pill-fire", "🔥 <24H STRIKE"))
         elif age is not None and age <= 3:
             pills.append(("co-pill-cyan", f"Fresh {age}d"))
         elif age is not None:
             pills.append(("co-pill-muted", f"{age}d ago"))
-        if is_mnc_company(company):
+        if cls["is_mnc"]:
             pills.append(("co-pill-mnc", "MNC"))
         pills.append(("co-pill-muted", plat))
         pills.append(("co-pill-ok" if score_val >= 85 else "co-pill-cyan", f"Score {score_val}"))
@@ -797,14 +841,30 @@ try:
 
     # ================= 1. STRIKE HUB =================
     if active_section.startswith("⚡"):
+        with st.expander(
+            f"🏢 MNC Command Hub — {mnc_monitored_total} MNCs Monitored · {mnc_with_openings} Active · {mnc_new_24h} New <24h",
+            expanded=False,
+        ):
+            mc1, mc2, mc3, mc4, mc5 = st.columns(5)
+            mc1.metric("MNCs Monitored", mnc_monitored_total)
+            mc2.metric("Active MNCs", mnc_with_openings)
+            mc3.metric("New MNC <24h", mnc_new_24h)
+            mc4.metric("MNC Internships", mnc_internships)
+            mc5.metric("MNC Grad Roles", mnc_grad_roles)
+            mc6, mc7, mc8, mc9 = st.columns(4)
+            mc6.metric("MNC Ready", active_mnc_count)
+            mc7.metric("Submitted", len(submitted_jobs))
+            mc8.metric("Referrals", len(referral_rows))
+            mc9.metric("Interviews", interview_count)
+
         c_main, c_side = st.columns([3, 2])
         with c_main:
-            st.subheader("🔥 Priority First-24h & High-Match Strike Queue")
+            st.subheader("🔥 MNC First-24h Strike Queue (P0 → P1 → P2 Priority)")
             strike_pool = sorted(
-                manual_jobs + captcha_jobs + review_jobs,
+                all_actionable,
                 key=lambda r: (
                     1 if (job_age_cache.get(r["job_id"]) is not None and job_age_cache[r["job_id"]] <= 1) else 0,
-                    1 if is_mnc_company(r["company"] or "") else 0,
+                    mnc_master.priority_rank(job_cls_cache[r["job_id"]]["priority_tier"]),
                     r["score"] or 0,
                     r["id"],
                 ),
@@ -865,62 +925,73 @@ try:
             "Pipeline Stage",
             [
                 f"Ready to Apply ({len(manual_jobs)})",
-                f"Needs CAPTCHA ({len(captcha_jobs)})",
+                f"Needs Manual Action ({len(needs_action_jobs)})",
+                f"CAPTCHA Required ({len(captcha_jobs)})",
                 f"Auto-Queue ({len(review_jobs)})",
                 f"Submitted ({len(submitted_jobs)})",
+                f"Interview ({len(interview_jobs)})",
+                f"Rejected ({len(rejected_jobs)})",
+                f"Expired ({len(expired_jobs)})",
                 f"All Jobs ({len(rows)})",
             ],
             horizontal=True,
             key="apply_stage",
         )
         if stage.startswith("Ready"):
-            pool = manual_jobs
-            allow_act = True
-        elif stage.startswith("Needs"):
-            pool = captcha_jobs
-            allow_act = True
+            pool, allow_act = manual_jobs, True
+        elif stage.startswith("Needs Manual"):
+            pool, allow_act = needs_action_jobs, True
+        elif stage.startswith("CAPTCHA"):
+            pool, allow_act = captcha_jobs, True
         elif stage.startswith("Auto"):
-            pool = review_jobs
-            allow_act = True
+            pool, allow_act = review_jobs, True
         elif stage.startswith("Submitted"):
-            pool = submitted_jobs
-            allow_act = False
+            pool, allow_act = submitted_jobs, False
+        elif stage.startswith("Interview"):
+            pool, allow_act = interview_jobs, False
+        elif stage.startswith("Rejected"):
+            pool, allow_act = rejected_jobs, False
+        elif stage.startswith("Expired"):
+            pool, allow_act = expired_jobs, False
         else:
-            pool = rows
-            allow_act = False
+            pool, allow_act = rows, False
 
-        fc1, fc2, fc3, fc4, fc5 = st.columns([2, 1.4, 1.2, 1, 1])
+        fc1, fc2, fc3, fc4, fc5 = st.columns([2, 1.3, 1.2, 1.1, 1])
         with fc1:
-            q_search = st.text_input("Search company or role", placeholder="e.g. Mastercard, Backend, Intern", key="apply_search")
+            q_search = st.text_input("Search company or role", placeholder="e.g. Google, Microsoft, Backend, Intern", key="apply_search")
         with fc2:
             plats = sorted({_detect_platform(j) for j in pool})
             sel_plat = st.selectbox("Platform", ["All Platforms"] + plats, key="apply_plat")
         with fc3:
-            sort_mode = st.selectbox("Sort", ["First-24h Strike", "Highest Score", "Newest"], key="apply_sort")
+            sort_mode = st.selectbox("Sort", ["MNC First-24h Strike", "Highest Score", "Newest"], key="apply_sort")
         with fc4:
-            st.write("")
-            only_mnc = st.checkbox("Big MNCs only", value=False, key="apply_mnc")
+            sel_tier = st.selectbox("Priority Tier", ["All Tiers", "P0", "P1", "P2", "P3", "P4", "MNC Only (P0/P1)"], key="apply_tier")
         with fc5:
             st.write("")
-            only_high = st.checkbox("Score ≥ 80", value=stage.startswith(("Ready", "Needs")), key="apply_high")
+            only_high = st.checkbox("Score ≥ 80", value=stage.startswith(("Ready", "Needs", "CAPTCHA")), key="apply_high")
 
         ql = q_search.strip().lower()
         filtered = [
             j for j in pool
             if (not ql or ql in f"{j['company'] or ''} {j['title'] or ''}".lower())
             and (sel_plat == "All Platforms" or _detect_platform(j) == sel_plat)
-            and (not only_mnc or is_mnc_company(j["company"] or ""))
+            and (
+                sel_tier == "All Tiers"
+                or (sel_tier == "MNC Only (P0/P1)" and job_cls_cache[j["job_id"]]["is_mnc"])
+                or job_cls_cache[j["job_id"]]["priority_tier"] == sel_tier
+            )
             and (not only_high or (j["score"] or 0) >= 80)
         ]
 
         def _studio_key(r):
             age = job_age_cache.get(r["job_id"])
             is_24 = 1 if (age is not None and age <= 1) else 0
-            if sort_mode == "First-24h Strike":
-                return (is_24, 1 if is_mnc_company(r["company"] or "") else 0, r["score"] or 0, r["id"])
+            p_rank = mnc_master.priority_rank(job_cls_cache[r["job_id"]]["priority_tier"])
+            if sort_mode == "MNC First-24h Strike":
+                return (is_24, p_rank, r["score"] or 0, r["id"])
             if sort_mode == "Highest Score":
-                return (r["score"] or 0, is_24, r["id"])
-            return (r["id"], is_24, r["score"] or 0)
+                return (r["score"] or 0, p_rank, is_24, r["id"])
+            return (r["id"], p_rank, r["score"] or 0)
 
         filtered.sort(key=_studio_key, reverse=True)
         deduped = []
@@ -1005,6 +1076,12 @@ try:
                         sender_em_m = re.search(r"[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}", gr["sender"] or "")
                         if sender_em_m:
                             st.link_button("📤 Open Reply in Gmail", _gmail_compose_url(sender_em_m.group(0), f"Re: {gr['subject'] or ''}", gr["suggested_reply"]))
+        if referral_rows:
+            with st.expander(f"🤝 MNC Referral Intelligence & Tracking ({len(referral_rows)})", expanded=False):
+                for rr in referral_rows[:25]:
+                    st.markdown(f"**[{rr['status']}] {fix_mojibake(rr['company'] or '')}** — {rr['role_title']} (`{rr['contact_email']}` · {rr['contact_role']})")
+                    if rr["job_url"]:
+                        st.caption(f"Job ID: `{rr['job_id']}` · Source: `{rr['contact_source']}` · [Role Link]({rr['job_url']})")
         if automated_inbox_rows:
             with st.expander(f"🤖 Automated Company Replies, Portal Redirects & Rejections ({len(automated_inbox_rows)} — No Action Required)", expanded=False):
                 for ar in automated_inbox_rows[:20]:
@@ -1097,6 +1174,27 @@ try:
                 st.caption("Integration telemetry populates on the next discovery cycle.")
 
         st.divider()
+        with st.expander(f"🏢 Global MNC Master Database & Portal Coverage ({len(mnc_master_rows)} Companies)", expanded=True):
+            mc_f1, mc_f2 = st.columns([1.2, 2])
+            with mc_f1:
+                pick_tier = st.selectbox("Filter Priority", ["All Tiers", "P0", "P1", "P2"], key="mnc_tier_pick")
+            with mc_f2:
+                cats = sorted({m["category"] for m in mnc_master_rows})
+                pick_cat = st.selectbox("Filter Category", ["All Categories"] + cats, key="mnc_cat_pick")
+            shown_mnc = [
+                m for m in mnc_master_rows
+                if (pick_tier == "All Tiers" or m["priority_tier"] == pick_tier)
+                and (pick_cat == "All Categories" or m["category"] == pick_cat)
+            ]
+            st.caption(f"Showing {min(100, len(shown_mnc))} of {len(shown_mnc)} tracked MNC & Indian tech employers.")
+            for m in shown_mnc[:100]:
+                checked_lbl = m["last_checked_at"] or "Portal mapped"
+                st.caption(
+                    f"`{m['priority_tier']}` · **{m['company_name']}** ({m['category']}) · "
+                    f"ATS: `{m['ats_platform']}` · Active: `{m['active_openings']}` · <24h: `{m['new_24h_count']}` · "
+                    f"Checked: `{checked_lbl}` · [Careers Portal]({m['career_portal_url']})"
+                )
+
         strats = sorted({c["strategy"] for c in kb_companies if c["strategy"]})
         sel_strat = st.selectbox("Filter Company Strategy", ["All Strategies"] + strats, key="kb_strat_pick")
         shown_kb = [c for c in kb_companies if sel_strat == "All Strategies" or c["strategy"] == sel_strat]

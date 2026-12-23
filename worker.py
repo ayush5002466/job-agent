@@ -15,6 +15,7 @@ from job_utils import (
     analyze_skill_match,
     extract_job_age_days,
     fix_mojibake,
+    get_company_classification,
     is_big_mnc,
     is_eligible_location,
     is_job_expired,
@@ -133,15 +134,17 @@ def cleanup_ineligible():
             loc_hint = desc[len("[Location: "):desc.index("]")]
 
         reason = ""
+        is_exp = False
         if jid.startswith("wwr_") or "weworkremotely.com" in url.lower():
             reason = "Removed WeWorkRemotely listing."
         elif is_job_expired(desc, fallback_ts=r["created_at"], max_age_days=21):
             reason = "Expired (>3 weeks old) or closed position."
+            is_exp = True
         elif is_suspicious_or_unpaid(title, company, desc):
             reason = "Excluded unpaid, fee-charging, or known spam listing."
         elif not is_relevant_title(title):
             reason = "Excluded by updated title eligibility rules."
-        elif loc_hint and not is_eligible_location(loc_hint, title=title):
+        elif loc_hint and not is_eligible_location(loc_hint, title=title, description=desc):
             reason = f"Excluded by location filter ({loc_hint})."
         elif FOREIGN_ONSITE_RE.search(title) and not INDIA_OR_GLOBAL_LOC_RE.search(title):
             reason = "Excluded US/UK/EU-specific role title."
@@ -154,8 +157,8 @@ def cleanup_ineligible():
 
         if reason:
             con.execute(
-                "UPDATE applications SET status='REJECTED', score=10, rationale=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
-                (reason, jid),
+                "UPDATE applications SET status=?, score=10, rationale=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+                ("EXPIRED" if is_exp else "REJECTED", reason, jid),
             )
             removed += 1
 
@@ -588,7 +591,7 @@ def export_extension_jobs():
 
     con = get_db()
     rows = con.execute(
-        "SELECT job_id, company, title, url, description, score, status, draft_answers, created_at, updated_at, rationale FROM applications"
+        "SELECT job_id, company, title, url, description, score, status, draft_answers, created_at, updated_at, published_at, rationale FROM applications"
     ).fetchall()
     kb_map = {}
     try:
@@ -769,9 +772,12 @@ def export_extension_jobs():
     ]
 
     def _ext_sort(r):
-        age = extract_job_age_days(r["description"] or "", fallback_ts=r["created_at"])
+        pub_ts = r["published_at"] if "published_at" in r.keys() else None
+        age = extract_job_age_days(r["description"] or "", fallback_ts=pub_ts)
         is_24h = 1 if (age is not None and age <= 1) else 0
-        return (is_24h, 1 if is_big_mnc(r["company"] or "") else 0, r["score"] or 0)
+        cls = get_company_classification(r["company"] or "", url=r["url"] or "")
+        import mnc_master
+        return (is_24h, mnc_master.priority_rank(cls["priority_tier"]), r["score"] or 0)
 
     active.sort(key=_ext_sort, reverse=True)
     jobs_out = []
@@ -784,8 +790,10 @@ def export_extension_jobs():
         except Exception:
             pass
         comp = r["company"] or ""
+        cls = get_company_classification(comp, url=r["url"] or "")
         ck = re.sub(r"[^a-z0-9]+", " ", fix_mojibake(comp).lower()).strip()
-        age = extract_job_age_days(r["description"] or "", fallback_ts=r["created_at"])
+        pub_ts = r["published_at"] if "published_at" in r.keys() else None
+        age = extract_job_age_days(r["description"] or "", fallback_ts=pub_ts)
         fresh_lbl = "First 24h" if (age is not None and age <= 1) else ("Fresh <=3d" if (age is not None and age <= 3) else "Open")
         matched, _ = analyze_skill_match(r["title"] or "", r["description"] or "")
         out_info = outreach_map.get(ck) or {}
@@ -799,7 +807,10 @@ def export_extension_jobs():
             "status": r["status"],
             "updated_at": r["updated_at"] or "",
             "freshness": fresh_lbl,
-            "is_mnc": is_big_mnc(comp),
+            "is_mnc": bool(cls["is_mnc"]),
+            "priority_tier": cls["priority_tier"],
+            "company_category": cls["category"],
+            "published_at": pub_ts or "",
             "strategy": kb_map.get(ck, "EXPLORE"),
             "matched_skills": matched[:4],
             "outreach_status": out_info.get("status", "NONE"),

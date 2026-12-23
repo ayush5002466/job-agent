@@ -13,6 +13,7 @@ from job_utils import (
     chat_json_with_fallback,
     extract_job_age_days,
     fix_mojibake,
+    get_company_classification,
     is_big_mnc,
     is_early_career,
     is_job_expired,
@@ -998,7 +999,11 @@ def decide_job_action(con, job_row, captcha_companies: set[str] | None = None) -
     submitted_cnt = kb["submitted_count"] if kb else 0
     captcha_cnt = kb["captcha_count"] if kb else 0
 
-    priority = score_val
+    cls = get_company_classification(company, url=url)
+    tier = cls["priority_tier"]
+    tier_boost = {"P0": 30.0, "P1": 22.0, "P2": 10.0, "P3": 0.0, "P4": -5.0}.get(tier, 0.0)
+    priority = score_val + tier_boost
+    facts = [f"tier={tier}"]
     matched_skills, _ = analyze_skill_match(title, desc)
     if matched_skills:
         priority += min(12.0, len(matched_skills) * 2.0)
@@ -1006,10 +1011,10 @@ def decide_job_action(con, job_row, captcha_companies: set[str] | None = None) -
     if is_early_career(title):
         priority += 15
         facts.append("early_career_match")
-    if is_big_mnc(company):
-        priority += 12
+    if cls["is_mnc"]:
         facts.append("big_mnc")
-    age_days = extract_job_age_days(desc, fallback_ts=created_at)
+    pub_ts = job_row["published_at"] if "published_at" in job_row.keys() else None
+    age_days = extract_job_age_days(desc, fallback_ts=pub_ts)
     if age_days is not None and age_days <= 1:
         priority += 25
         facts.append("first_24h_strike")

@@ -824,6 +824,7 @@
       ? `${lastMatchedJob.company} · ${lastMatchedJob.title.slice(0, 34)}`
       : "CareerOS Extension";
     const metaTags = [];
+    if (lastMatchedJob?.priority_tier) metaTags.push(lastMatchedJob.priority_tier);
     if (lastMatchedJob?.freshness === "First 24h") metaTags.push("🔥 <24h");
     if (lastMatchedJob?.is_mnc) metaTags.push("🏢 MNC");
     if (lastMatchedJob?.strategy && lastMatchedJob.strategy !== "EXPLORE") metaTags.push(lastMatchedJob.strategy);

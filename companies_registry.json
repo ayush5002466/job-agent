@@ -5,7 +5,9 @@
     {"company": "Qualcomm", "domain": "qualcomm.com", "base_url": "https://qualcomm.eightfold.ai/api/pcsx/search", "job_url_prefix": "https://qualcomm.eightfold.ai", "tier": "big_mnc"},
     {"company": "PayPal", "domain": "paypal.com", "base_url": "https://paypal.eightfold.ai/api/pcsx/search", "job_url_prefix": "https://paypal.eightfold.ai", "tier": "big_mnc"},
     {"company": "Ericsson", "domain": "ericsson.com", "base_url": "https://jobs.ericsson.com/api/pcsx/search", "job_url_prefix": "https://jobs.ericsson.com", "tier": "big_mnc"},
-    {"company": "Amdocs", "domain": "amdocs.com", "base_url": "https://jobs.amdocs.com/api/pcsx/search", "job_url_prefix": "https://jobs.amdocs.com", "tier": "big_mnc"}
+    {"company": "Amdocs", "domain": "amdocs.com", "base_url": "https://jobs.amdocs.com/api/pcsx/search", "job_url_prefix": "https://jobs.amdocs.com", "tier": "big_mnc"},
+    {"company": "Morgan Stanley", "domain": "morganstanley.com", "base_url": "https://morganstanley.eightfold.ai/api/pcsx/search", "job_url_prefix": "https://morganstanley.eightfold.ai", "tier": "big_mnc"},
+    {"company": "Micron", "domain": "micron.com", "base_url": "https://micron.eightfold.ai/api/pcsx/search", "job_url_prefix": "https://micron.eightfold.ai", "tier": "big_mnc"}
   ],
   "workday": [
     {"slug": "cisco", "company": "Cisco", "api_url": "https://cisco.wd5.myworkdayjobs.com/wday/cxs/cisco/Cisco_Careers/jobs", "site_base": "https://cisco.wd5.myworkdayjobs.com/en-US/Cisco_Careers", "tier": "big_mnc"},
@@ -13,7 +15,8 @@
     {"slug": "adobe", "company": "Adobe", "api_url": "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs", "site_base": "https://adobe.wd5.myworkdayjobs.com/en-US/external_experienced", "tier": "big_mnc"},
     {"slug": "mastercard", "company": "Mastercard", "api_url": "https://mastercard.wd1.myworkdayjobs.com/wday/cxs/mastercard/CorporateCareers/jobs", "site_base": "https://mastercard.wd1.myworkdayjobs.com/en-US/CorporateCareers", "tier": "big_mnc"},
     {"slug": "barclays", "company": "Barclays", "api_url": "https://barclays.wd3.myworkdayjobs.com/wday/cxs/barclays/External_Career_Site_Barclays/jobs", "site_base": "https://barclays.wd3.myworkdayjobs.com/en-US/External_Career_Site_Barclays", "tier": "big_mnc"},
-    {"slug": "hp", "company": "HP", "api_url": "https://hp.wd5.myworkdayjobs.com/wday/cxs/hp/ExternalCareerSite/jobs", "site_base": "https://hp.wd5.myworkdayjobs.com/en-US/ExternalCareerSite", "tier": "big_mnc"}
+    {"slug": "hp", "company": "HP", "api_url": "https://hp.wd5.myworkdayjobs.com/wday/cxs/hp/ExternalCareerSite/jobs", "site_base": "https://hp.wd5.myworkdayjobs.com/en-US/ExternalCareerSite", "tier": "big_mnc"},
+    {"slug": "ebay", "company": "eBay", "api_url": "https://ebay.wd5.myworkdayjobs.com/wday/cxs/ebay/apply/jobs", "site_base": "https://ebay.wd5.myworkdayjobs.com/en-US/apply", "tier": "big_mnc"}
   ],
   "oracle_hcm": [
     {"slug": "oracle", "company": "Oracle", "api_url": "https://eeho.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitions", "site_number": "CX_45001", "location_id": "300000000106947", "job_url_prefix": "https://careers.oracle.com/en/sites/jobsearch/job/", "tier": "big_mnc"},
@@ -69,6 +72,7 @@
     {"slug": "netlify", "company": "Netlify", "tier": "high_growth"},
     {"slug": "pagerduty", "company": "PagerDuty", "tier": "high_growth"},
     {"slug": "fastly", "company": "Fastly", "tier": "high_growth"},
+    {"slug": "inmobi", "company": "InMobi", "tier": "india_tech"},
     {"slug": "slice", "company": "Slice", "tier": "india_tech"}
   ],
   "ashby": [

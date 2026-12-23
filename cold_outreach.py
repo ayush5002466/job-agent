@@ -24,6 +24,7 @@ from job_utils import (
     chat_json_with_fallback,
     extract_job_age_days,
     fix_mojibake,
+    get_company_classification,
     is_big_mnc,
     is_eligible_location,
     is_job_expired,
@@ -1142,10 +1143,114 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
     return sent_count
 
 
+def sync_mnc_referrals(con=None) -> int:
+    """Link suitable MNC openings to real verified company contacts cleanly with 8-stage referral lifecycle."""
+    con = con or get_db()
+    profile = load_profile() if hasattr(__import__("job_utils"), "load_profile") else {}
+    import job_utils as _ju
+    profile = _ju.load_profile()
+
+    jobs = con.execute(
+        """SELECT job_id, company, title, url, description, score, company_priority, published_at, created_at
+           FROM applications
+           WHERE status IN ('APPLY_ON_SITE', 'AWAITING_APPROVAL', 'NEEDS_MANUAL_CAPTCHA', 'SUBMITTED')
+             AND COALESCE(score, 0) >= 70
+           ORDER BY CASE company_priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, score DESC
+           LIMIT 80"""
+    ).fetchall()
+    cold_rows = con.execute(
+        "SELECT id, email, company, domain, role_focus, source, status, delivery_status FROM cold_emails"
+    ).fetchall()
+    cold_by_key: dict[str, list] = {}
+    for cr in cold_rows:
+        ck = get_company_classification(cr["company"] or "")["company_key"]
+        cold_by_key.setdefault(ck, []).append(cr)
+
+    replied_domains = set()
+    referral_domains = set()
+    try:
+        for gr in con.execute("SELECT company, category, is_human_actionable FROM gmail_responses").fetchall():
+            ck = get_company_classification(gr["company"] or "")["company_key"]
+            if gr["category"] == "REFERRAL_OFFER":
+                referral_domains.add(ck)
+            elif gr["is_human_actionable"]:
+                replied_domains.add(ck)
+    except Exception:
+        pass
+
+    upserted = 0
+    for j in jobs:
+        cls = get_company_classification(j["company"] or "", url=j["url"] or "")
+        if cls["priority_tier"] not in ("P0", "P1", "P2"):
+            continue
+        ck = cls["company_key"]
+        contacts = cold_by_key.get(ck) or []
+        if not contacts:
+            continue
+        best = contacts[0]
+        em = (best["email"] or "").strip().lower()
+        if not em:
+            continue
+        c_src = best["source"] or "Public Career Page"
+        loc_part = em.split("@", 1)[0]
+        c_role = "Engineering / Hiring Manager" if re.search(r"(ceo|founder|cto|eng|hiring|manager)", loc_part, re.I) else "Recruiter / Talent Team"
+
+        age = extract_job_age_days(j["description"] or "", fallback_ts=j["published_at"] or j["created_at"])
+        matched, _ = analyze_skill_match(j["title"] or "", j["description"] or "", profile=profile)
+        ref_ctx = {"title": j["title"] or "", "url": j["url"] or "", "age_days": age, "matched_skills": matched}
+        pitch_subj, pitch_body = _fallback_cold_email(cls["company_name"], j["title"] or "", profile, referral_ctx=ref_ctx)
+
+        if ck in referral_domains:
+            r_status = "REFERRAL_OFFERED"
+        elif ck in replied_domains or best["status"] == "REPLIED":
+            r_status = "HUMAN_RESPONSE_RECEIVED"
+        elif best["status"] == "SENT":
+            r_status = "SENT"
+        elif best["status"] == "QUEUED":
+            r_status = "AWAITING_APPROVAL"
+        else:
+            r_status = "REFERRAL_REQUEST_DRAFTED"
+
+        con.execute(
+            """INSERT INTO referrals (
+                   job_id, company, role_title, job_url, contact_name, contact_role,
+                   contact_email, contact_source, status, pitch_subject, pitch_body, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(job_id, contact_email) DO UPDATE SET
+                   status = CASE
+                       WHEN referrals.status IN ('REFERRAL_COMPLETED', 'REFERRAL_OFFERED') THEN referrals.status
+                       ELSE excluded.status
+                   END,
+                   pitch_subject = excluded.pitch_subject,
+                   pitch_body = excluded.pitch_body,
+                   updated_at = CURRENT_TIMESTAMP""",
+            (
+                j["job_id"],
+                cls["company_name"],
+                (j["title"] or "")[:160],
+                (j["url"] or "")[:300],
+                loc_part.replace(".", " ").title()[:80],
+                c_role,
+                em,
+                c_src,
+                r_status,
+                pitch_subj[:180],
+                pitch_body[:2400],
+            ),
+        )
+        upserted += 1
+    con.commit()
+    return upserted
+
+
 def run_cold_outreach() -> None:
-    """24x7 cold outreach cycle: discover real HR/MNC emails -> draft tailored pitch -> send with PDF."""
+    """24x7 cold outreach cycle: discover real HR/MNC emails -> link MNC referrals -> draft tailored pitch -> send with PDF."""
     con = get_db()
     discover_hr_contacts(con)
+    try:
+        sync_mnc_referrals(con)
+    except Exception as exc:
+        print(f"Referral sync warning: {exc}")
     send_queued_cold_emails(con)
 
 

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import html
 import os
 import re
@@ -7,7 +7,17 @@ from email.message import EmailMessage
 
 from db import get_db
 import email_delivery
-from job_utils import analyze_skill_match, fix_mojibake, is_big_mnc, load_profile
+from job_utils import (
+    BATCH_2028_RE,
+    analyze_skill_match,
+    extract_job_age_days,
+    fix_mojibake,
+    get_company_classification,
+    is_big_mnc,
+    is_early_career,
+    load_profile,
+)
+import mnc_master
 
 
 def _extract_posted_tag(description: str) -> str:
@@ -43,62 +53,79 @@ def notify_fresh_matches(limit: int = 20) -> int:
         """SELECT a.* FROM applications a
            LEFT JOIN notified_jobs n ON a.job_id = n.job_id
            WHERE n.job_id IS NULL
-             AND a.status IN ('SUBMITTED', 'APPLY_ON_SITE', 'AWAITING_APPROVAL', 'NEEDS_MANUAL_CAPTCHA')
+             AND a.status IN ('SUBMITTED', 'APPLY_ON_SITE', 'AWAITING_APPROVAL', 'NEEDS_MANUAL_CAPTCHA', 'UNSUPPORTED_FORM')
              AND a.created_at >= datetime('now', '-24 hours')
-             AND (a.score >= 80 OR a.score >= 60)
+             AND COALESCE(a.score, 0) >= 65
            ORDER BY a.score DESC, a.id DESC"""
     ).fetchall()
 
     candidates = []
     for r in rows:
+        cls = get_company_classification(r["company"] or "", url=r["url"] or "")
+        tier = cls["priority_tier"]
         score = r["score"] or 0
-        if score >= 80 or (score >= 60 and is_big_mnc(r["company"] or "")):
-            candidates.append(r)
+        title = r["title"] or ""
+        desc = r["description"] or ""
+        is_2028_explicit = bool(BATCH_2028_RE.search(f"{title} {desc}"))
+        is_early = is_early_career(title)
+        needs_manual = r["status"] in ("NEEDS_MANUAL_CAPTCHA", "UNSUPPORTED_FORM")
+        # High-value filter: P0/P1 MNC match OR explicit 2028-batch internship OR top-tier P2/high-match manual action
+        if (tier in ("P0", "P1") and score >= 70) or (is_2028_explicit and is_early and score >= 75) or (tier == "P2" and is_early and score >= 85) or (needs_manual and score >= 88):
+            candidates.append((cls, is_2028_explicit or is_early, r))
 
     candidates.sort(
-        key=lambda r: (
-            1 if is_big_mnc(r["company"] or "") else 0,
-            1 if r["status"] == "SUBMITTED" else 0,
-            r["score"] or 0,
-            r["id"],
+        key=lambda item: (
+            mnc_master.priority_rank(item[0]["priority_tier"]),
+            1 if item[1] else 0,
+            1 if item[2]["status"] == "SUBMITTED" else 0,
+            item[2]["score"] or 0,
+            item[2]["id"],
         ),
         reverse=True,
     )
-    batch = candidates[:limit]
+    batch = [item[2] for item in candidates[:limit]]
     if not batch:
-        print("No new high-match or Big MNC alerts to email.")
+        print("No new P0/P1 MNC or 2028-batch internship alerts to email.")
         return 0
 
     profile = load_profile()
     items_html = []
     text_lines = []
     for r in batch:
+        cls = get_company_classification(r["company"] or "", url=r["url"] or "")
         company = fix_mojibake(r["company"] or "")
         title = fix_mojibake(r["title"] or "")
         url = r["url"] or ""
         score = r["score"] or 0
         posted = _extract_posted_tag(r["description"] or "")
         badge = _status_badge(r["status"] or "")
-        mnc_tag = " | BIG MNC" if is_big_mnc(company) else ""
+        tier_tag = f" | {cls['priority_tier']} {'MNC' if cls['is_mnc'] else ''}".strip()
         posted_txt = f" | Posted: {posted}" if posted else ""
         matched, _ = analyze_skill_match(title, r["description"] or "", profile)
-        skills_txt = ", ".join(matched[:6]) if matched else "General Backend / Early Career"
+        skills_txt = ", ".join(matched[:6]) if matched else "Backend / Early Career"
 
         items_html.append(
             f"<li style='margin-bottom:14px;padding:12px;border:1px solid #e2e8f0;border-radius:8px;'>"
-            f"<div><strong>{html.escape(company)}</strong> &mdash; {html.escape(title)}</div>"
+            f"<div><strong>[{html.escape(cls['priority_tier'])}] {html.escape(company)}</strong> &mdash; {html.escape(title)}</div>"
             f"<div style='font-size:13px;color:#475569;margin:4px 0;'>"
-            f"<b>[{html.escape(badge)}{html.escape(mnc_tag)}{html.escape(posted_txt)}]</b> &bull; "
+            f"<b>[{html.escape(badge)} | {html.escape(tier_tag)}{html.escape(posted_txt)}]</b> &bull; "
             f"Score: <b>{score}</b> &bull; Matched: {html.escape(skills_txt)}</div>"
             f"<a href='{html.escape(url)}' style='color:#2563eb;font-weight:600;'>Open Application &rarr;</a>"
             f"</li>"
         )
         text_lines.append(
-            f"- [{badge}{mnc_tag}{posted_txt}] {company} - {title} (Score: {score}) -> {url}"
+            f"- [{cls['priority_tier']} | {badge}{posted_txt}] {company} - {title} (Score: {score}) -> {url}"
         )
 
+    ref_cnt = 0
+    try:
+        ref_cnt = con.execute("SELECT COUNT(*) FROM referrals WHERE status IN ('REFERRAL_REQUEST_DRAFTED', 'AWAITING_APPROVAL')").fetchone()[0]
+    except Exception:
+        pass
+    ref_line = f"\nNote: {ref_cnt} MNC referral opportunity(ies) ready for review in CareerOS." if ref_cnt else ""
+
     msg = EmailMessage()
-    msg["Subject"] = f"Job Agent: {len(batch)} Fresh MNC & High-Match Openings ({datetime.utcnow().strftime('%b %d')})"
+    msg["Subject"] = f"Job Agent: {len(batch)} P0/P1 MNC & 2028 Internship Matches ({datetime.now(timezone.utc).strftime('%b %d')})"
     msg["From"] = gmail_user
     msg["To"] = gmail_user
     msg["X-CareerOS-Internal"] = "1"
@@ -106,8 +133,9 @@ def notify_fresh_matches(limit: int = 20) -> int:
     msg["Auto-Submitted"] = "auto-generated"
     msg["Precedence"] = "bulk"
     msg.set_content(
-        "Fresh high-match & Big MNC openings found by your Job Agent:\n\n"
+        "High-priority P0/P1 MNC & 2028-batch internship matches discovered by CareerOS:\n\n"
         + "\n".join(text_lines)
+        + ref_line
         + "\n"
     )
     msg.add_alternative(

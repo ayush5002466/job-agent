@@ -196,6 +196,43 @@ CREATE TABLE IF NOT EXISTS gmail_checkpoints (
     last_msg_id TEXT,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS mnc_companies (
+    company_key TEXT PRIMARY KEY,
+    company_name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    priority_tier TEXT NOT NULL DEFAULT 'P4',
+    is_mnc INTEGER DEFAULT 0,
+    domain TEXT,
+    career_portal_url TEXT,
+    ats_platform TEXT DEFAULT 'career_portal',
+    ats_slug TEXT,
+    integration_status TEXT DEFAULT 'PORTAL_MAPPED',
+    active_openings INTEGER DEFAULT 0,
+    new_24h_count INTEGER DEFAULT 0,
+    last_checked_at TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_mnc_tier ON mnc_companies(priority_tier);
+
+CREATE TABLE IF NOT EXISTS referrals (
+    id INTEGER PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    company TEXT NOT NULL,
+    role_title TEXT,
+    job_url TEXT,
+    contact_name TEXT,
+    contact_role TEXT,
+    contact_email TEXT,
+    contact_source TEXT,
+    status TEXT DEFAULT 'CONTACT_IDENTIFIED',
+    pitch_subject TEXT,
+    pitch_body TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(job_id, contact_email)
+);
+CREATE INDEX IF NOT EXISTS idx_referrals_status ON referrals(status);
 """
 
 def get_db():
@@ -249,6 +286,25 @@ def get_db():
         con.execute("ALTER TABLE company_knowledge ADD COLUMN interview_count INTEGER DEFAULT 0")
     if "referral_count" not in ck_cols:
         con.execute("ALTER TABLE company_knowledge ADD COLUMN referral_count INTEGER DEFAULT 0")
+
+    app_cols = {r[1] for r in con.execute("PRAGMA table_info(applications)").fetchall()}
+    if "company_priority" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN company_priority TEXT DEFAULT 'P4'")
+    if "company_category" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN company_category TEXT DEFAULT ''")
+    if "is_mnc_employer" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN is_mnc_employer INTEGER DEFAULT 0")
+    if "published_at" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN published_at TIMESTAMP")
+    if "first_seen_at" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN first_seen_at TIMESTAMP")
+        con.execute("UPDATE applications SET first_seen_at=created_at WHERE first_seen_at IS NULL")
+    if "deadline_at" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN deadline_at TIMESTAMP")
+    if "canonical_key" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN canonical_key TEXT")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_apps_priority ON applications(company_priority, status)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_apps_canonical ON applications(canonical_key)")
     return con
 
 

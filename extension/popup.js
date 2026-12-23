@@ -129,6 +129,7 @@ function renderPopup() {
     const metaDiv = document.createElement("div");
     metaDiv.className = "item-meta";
     const parts = [`Score: ${job.score ?? 0}`];
+    if (job.priority_tier) parts.unshift(job.priority_tier);
     if (job.freshness === "First 24h") parts.push("🔥 <24h");
     if (job.is_mnc) parts.push("MNC");
     const delivLabel = formatDeliveryLabel(job.delivery_status);

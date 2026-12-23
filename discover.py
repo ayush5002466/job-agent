@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import html
 import json
 from pathlib import Path
@@ -9,6 +9,7 @@ from job_utils import (
     clean_description,
     extract_job_age_days,
     fix_mojibake,
+    get_company_classification,
     is_eligible_location,
     is_job_expired,
     is_relevant_title,
@@ -171,6 +172,23 @@ ASHBY_BOARDS = [
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 
+def _parse_real_published_at(raw_desc: str, explicit_pub: str | None = None) -> str | None:
+    """Extract an authentic publication UTC timestamp when provided by ATS; never fabricate dates."""
+    if explicit_pub:
+        s = str(explicit_pub).strip()
+        if re.match(r"^\d{4}-\d{2}-\d{2}", s):
+            return s[:19].replace("T", " ")
+    age = extract_job_age_days(raw_desc or "", fallback_ts=None)
+    if age is not None:
+        return (datetime.now(timezone.utc) - timedelta(days=age)).strftime("%Y-%m-%d %H:%M:%S")
+    return None
+
+
+def _canonical_job_key(company_key: str, title: str) -> str:
+    t_norm = re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).strip()
+    return f"{company_key}::{t_norm}"[:180]
+
+
 def _insert_job(
     con,
     job_id: str,
@@ -180,38 +198,68 @@ def _insert_job(
     description: str,
     location: str = "",
     is_remote: bool = False,
+    published_at: str | None = None,
+    deadline_at: str | None = None,
 ) -> int:
     title = fix_mojibake(title or "").strip()
     company = fix_mojibake(company or "Unknown").strip()
     location = fix_mojibake(location or "").strip()
     if not title or not url or not is_relevant_title(title):
         return 0
-    if not is_eligible_location(location, title=title, is_remote=is_remote):
-        return 0
 
     cleaned_desc = clean_description(description or "")
+    if not is_eligible_location(location, title=title, is_remote=is_remote, description=cleaned_desc):
+        return 0
     if is_suspicious_or_unpaid(title, company, cleaned_desc) or is_job_expired(cleaned_desc, max_age_days=21):
         return 0
+
+    pub_iso = _parse_real_published_at(cleaned_desc, explicit_pub=published_at)
+    cls = get_company_classification(company, url=url)
+    ckey = _canonical_job_key(cls["company_key"], title)
+
     if location:
         cleaned_desc = f"[Location: {location}] {cleaned_desc}"[:3000]
 
-    if job_id.startswith(("jobspy_", "unstop_", "internshala_", "wellfound_", "foundit_", "cutshort_", "freshersworld_")):
-        dup = con.execute(
-            """SELECT 1 FROM applications
-               WHERE LOWER(company)=LOWER(?) AND LOWER(title)=LOWER(?) AND status != 'REJECTED'
-               LIMIT 1""",
-            (company, title),
-        ).fetchone()
-        if dup:
-            return 0
+    # Prevent duplicate jobs across multiple ATS feeds / aggregators for the same company + role
+    dup = con.execute(
+        """SELECT 1 FROM applications
+           WHERE (canonical_key=? OR (LOWER(company)=LOWER(?) AND LOWER(title)=LOWER(?)))
+             AND job_id != ? AND status != 'REJECTED'
+           LIMIT 1""",
+        (ckey, company, title, job_id),
+    ).fetchone()
+    if dup:
+        return 0
 
     cur = con.execute(
-        """INSERT OR IGNORE INTO applications (job_id, company, title, url, description, status)
-           VALUES (?, ?, ?, ?, ?, 'DISCOVERED')""",
-        (job_id, company, title, url, cleaned_desc),
+        """INSERT OR IGNORE INTO applications (
+               job_id, company, title, url, description, status,
+               company_priority, company_category, is_mnc_employer,
+               published_at, first_seen_at, deadline_at, canonical_key
+           )
+           VALUES (?, ?, ?, ?, ?, 'DISCOVERED', ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?)""",
+        (
+            job_id,
+            cls["company_name"] if cls["priority_tier"] in ("P0", "P1", "P2") else company,
+            title,
+            url,
+            cleaned_desc,
+            cls["priority_tier"],
+            cls["category"],
+            cls["is_mnc"],
+            pub_iso,
+            deadline_at,
+            ckey,
+        ),
     )
     if cur.rowcount:
-        record_event(con, job_id, "DISCOVERED", f"Discovered at {company} ({location or 'Remote'})", source="discover")
+        record_event(
+            con,
+            job_id,
+            "DISCOVERED",
+            f"Discovered at {company} [{cls['priority_tier']}] ({location or 'Remote'})",
+            source="discover",
+        )
     return cur.rowcount
 
 
@@ -497,6 +545,7 @@ def discover_unstop(con) -> int:
                     continue
                 regn_req = j.get("regnRequirements") or {}
                 end_str = regn_req.get("end_regn_dt") or j.get("end_date") or ""
+                deadline_iso = None
                 if end_str:
                     try:
                         end_dt = datetime.fromisoformat(str(end_str).replace("Z", "+00:00"))
@@ -504,6 +553,7 @@ def discover_unstop(con) -> int:
                             end_dt = end_dt.replace(tzinfo=timezone.utc)
                         if end_dt < datetime.now(timezone.utc):
                             continue
+                        deadline_iso = end_dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                     except ValueError:
                         pass
 
@@ -528,6 +578,7 @@ def discover_unstop(con) -> int:
                     f"Unstop {opp_type}: {title} at {org} ({loc}).{sal_note}",
                     location=loc,
                     is_remote=is_wfh,
+                    deadline_at=deadline_iso,
                 )
         except Exception as e:
             print(f"Unstop ({opp_type}/{term}) skipped: {e}")
@@ -737,7 +788,7 @@ def discover_google_careers(con) -> int:
                     "Google",
                     title,
                     job_url,
-                    f"[Posted: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}] Google India opening: {title}.",
+                    f"Google India career opening: {title}.",
                     location="India",
                 )
         except Exception as e:
@@ -1421,6 +1472,11 @@ def discover():
             counts[label] = 0
             print(f"⚠️ Source {label} failed cleanly without halting pipeline: {exc}")
     con.commit()
+    try:
+        import mnc_master
+        mnc_master.sync_mnc_master_table(con)
+    except Exception as exc:
+        print(f"MNC Master table sync warning: {exc}")
     summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
     print(f"New jobs discovered -> {summary} (Total: {sum(counts.values())})")
 
