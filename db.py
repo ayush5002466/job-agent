@@ -233,6 +233,42 @@ CREATE TABLE IF NOT EXISTS referrals (
     UNIQUE(job_id, contact_email)
 );
 CREATE INDEX IF NOT EXISTS idx_referrals_status ON referrals(status);
+
+CREATE TABLE IF NOT EXISTS source_registry (
+    source_id TEXT PRIMARY KEY,
+    company_id TEXT,
+    company_name TEXT NOT NULL,
+    official_domain TEXT,
+    careers_url TEXT,
+    ats_platform TEXT,
+    ats_board_id TEXT,
+    source_type TEXT DEFAULT 'private_mnc',
+    country_coverage TEXT DEFAULT 'India / Global',
+    api_or_feed_url TEXT,
+    integration_status TEXT DEFAULT 'PORTAL_MAPPED',
+    last_successful_scan TIMESTAMP,
+    last_error TEXT,
+    jobs_discovered INTEGER DEFAULT 0,
+    verification_status TEXT DEFAULT 'UNVERIFIED',
+    verified_at TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_source_reg_type ON source_registry(source_type, integration_status);
+
+CREATE TABLE IF NOT EXISTS psu_opportunities (
+    job_id TEXT PRIMARY KEY,
+    organization TEXT NOT NULL,
+    category TEXT DEFAULT 'PSU & Government',
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    description TEXT,
+    published_at TIMESTAMP,
+    first_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_verified_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    deadline_at TIMESTAMP,
+    eligibility_note TEXT,
+    status TEXT DEFAULT 'ACTIVE'
+);
 """
 
 def get_db():
@@ -303,6 +339,12 @@ def get_db():
         con.execute("ALTER TABLE applications ADD COLUMN deadline_at TIMESTAMP")
     if "canonical_key" not in app_cols:
         con.execute("ALTER TABLE applications ADD COLUMN canonical_key TEXT")
+    if "last_verified_at" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN last_verified_at TIMESTAMP")
+    if "employment_type" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN employment_type TEXT")
+    if "source_job_id" not in app_cols:
+        con.execute("ALTER TABLE applications ADD COLUMN source_job_id TEXT")
     con.execute("CREATE INDEX IF NOT EXISTS idx_apps_priority ON applications(company_priority, status)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_apps_canonical ON applications(canonical_key)")
     return con

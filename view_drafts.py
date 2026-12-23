@@ -551,6 +551,8 @@ try:
         event_rows = con.execute("SELECT * FROM application_events ORDER BY id DESC LIMIT 500").fetchall()
         mnc_master_rows = con.execute("SELECT * FROM mnc_companies ORDER BY CASE priority_tier WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, active_openings DESC, company_name ASC").fetchall()
         referral_rows = con.execute("SELECT * FROM referrals ORDER BY id DESC LIMIT 120").fetchall()
+        source_reg_rows = con.execute("SELECT * FROM source_registry ORDER BY CASE source_type WHEN 'private_mnc' THEN 0 WHEN 'indian_tech' THEN 1 WHEN 'psu_govt' THEN 2 ELSE 3 END, jobs_discovered DESC").fetchall()
+        psu_rows = con.execute("SELECT * FROM psu_opportunities ORDER BY first_seen_at DESC LIMIT 60").fetchall()
     except Exception:
         health_rows = []
         last_agent_run = None
@@ -558,6 +560,8 @@ try:
         event_rows = []
         mnc_master_rows = []
         referral_rows = []
+        source_reg_rows = []
+        psu_rows = []
 
     if not mnc_master_rows:
         try:
@@ -565,6 +569,20 @@ try:
             mnc_master_rows = con.execute("SELECT * FROM mnc_companies ORDER BY CASE priority_tier WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, active_openings DESC, company_name ASC").fetchall()
         except Exception:
             mnc_master_rows = []
+    if not source_reg_rows:
+        try:
+            from sources import psu_govt, source_detector
+            psu_govt.register_psu_sources(con)
+            source_detector.sync_source_registry(con)
+            source_reg_rows = con.execute("SELECT * FROM source_registry ORDER BY CASE source_type WHEN 'private_mnc' THEN 0 WHEN 'indian_tech' THEN 1 WHEN 'psu_govt' THEN 2 ELSE 3 END, jobs_discovered DESC").fetchall()
+        except Exception:
+            source_reg_rows = []
+
+    try:
+        from sources import source_detector
+        source_cov = source_detector.get_source_coverage_metrics(con)
+    except Exception:
+        source_cov = {"companies_registered": len(source_reg_rows), "verified_career_portals": 0, "working_integrations": 0, "scanned_successfully": 0, "with_active_vacancies": 0, "with_eligible_vacancies": 0, "ats_public_connectors": 0}
 
     events_by_job: dict[str, list] = {}
     for ev in event_rows:
@@ -856,6 +874,15 @@ try:
             mc7.metric("Submitted", len(submitted_jobs))
             mc8.metric("Referrals", len(referral_rows))
             mc9.metric("Interviews", interview_count)
+            st.caption(
+                f"📡 **Source Coverage:** Registered: `{source_cov['companies_registered']}` · "
+                f"Verified Portals: `{source_cov['verified_career_portals']}` · "
+                f"Working APIs: `{source_cov['working_integrations']}` · "
+                f"Scanned OK: `{source_cov['scanned_successfully']}` · "
+                f"With Active Roles: `{source_cov['with_active_vacancies']}` · "
+                f"Eligible Matches: `{source_cov['with_eligible_vacancies']}` · "
+                f"Documented Public ATS Connectors: `{source_cov.get('ats_public_connectors', 0)}`"
+            )
 
         c_main, c_side = st.columns([3, 2])
         with c_main:
@@ -1194,6 +1221,14 @@ try:
                     f"ATS: `{m['ats_platform']}` · Active: `{m['active_openings']}` · <24h: `{m['new_24h_count']}` · "
                     f"Checked: `{checked_lbl}` · [Careers Portal]({m['career_portal_url']})"
                 )
+
+        with st.expander(f"🏛️ PSU, Government & Apprenticeship Portals ({len([s for s in source_reg_rows if s['source_type']=='psu_govt'])} Portals · {len(psu_rows)} Active)", expanded=False):
+            st.caption("Kept strictly separated from private-sector MNCs. Tracks Indian PSUs (ISRO, DRDO, BARC, BEL, CDAC, BHEL, NTPC, ONGC, etc.), NATS/NAPS/AICTE/NCS, and international public-sector portals.")
+            for p_row in psu_rows[:20]:
+                st.markdown(f"- **[{p_row['organization']}]** [{p_row['title']}]({p_row['url']}) (`{p_row['status']}`)")
+            psu_srcs = [s for s in source_reg_rows if s["source_type"] == "psu_govt"]
+            for s in psu_srcs[:30]:
+                st.caption(f"• **{s['company_name']}** (`{s['ats_platform']}` · `{s['integration_status']}`) — [Official Portal]({s['careers_url']})")
 
         strats = sorted({c["strategy"] for c in kb_companies if c["strategy"]})
         sel_strat = st.selectbox("Filter Company Strategy", ["All Strategies"] + strats, key="kb_strat_pick")

@@ -105,6 +105,9 @@ MNC_MASTER_CATALOG: tuple[dict, ...] = (
     _entry("Wise", "C. Finance, Banking & FinTech", "P1", True, "wise.com", "https://wise.jobs/", ("wise", "transferwise")),
     _entry("Revolut", "C. Finance, Banking & FinTech", "P1", True, "revolut.com", "https://www.revolut.com/careers/", ("revolut",)),
     _entry("Adyen", "C. Finance, Banking & FinTech", "P1", True, "adyen.com", "https://careers.adyen.com/", ("adyen",)),
+    _entry("BNY", "C. Finance, Banking & FinTech", "P0", True, "bny.com", "https://eofe.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/BNY-Careers/jobs", ("bny", "bny mellon", "bank of new york")),
+    _entry("Capital One", "C. Finance, Banking & FinTech", "P1", True, "capitalone.com", "https://www.capitalonecareers.com/", ("capital one",)),
+    _entry("American Express", "C. Finance, Banking & FinTech", "P0", True, "americanexpress.com", "https://www.americanexpress.com/en-us/careers/", ("american express", "amex")),
 
     # ================= D. Hardware, Semiconductor & Electronics =================
     _entry("Samsung", "D. Hardware, Semiconductor & Electronics", "P0", True, "samsung.com", "https://www.samsung.com/in/about-us/careers/", ("samsung", "samsung r&d", "samsung semiconductor")),
@@ -172,6 +175,8 @@ MNC_MASTER_CATALOG: tuple[dict, ...] = (
     _entry("Shopify", "F. Global Internet & Consumer Technology", "P1", True, "shopify.com", "https://www.shopify.com/careers", ("shopify",)),
     _entry("HubSpot", "F. Global Internet & Consumer Technology", "P1", True, "hubspot.com", "https://www.hubspot.com/careers", ("hubspot",)),
     _entry("Twilio", "F. Global Internet & Consumer Technology", "P1", True, "twilio.com", "https://www.twilio.com/en-us/company/jobs", ("twilio",)),
+    _entry("Grab", "F. Global Internet & Consumer Technology", "P1", True, "grab.com", "https://www.grab.careers/en/", ("grab",)),
+    _entry("Sea Group", "F. Global Internet & Consumer Technology", "P1", True, "sea.com", "https://career.sea.com/", ("sea group",)),
 
     # ================= G. Cybersecurity & Infrastructure =================
     _entry("Palo Alto Networks", "G. Cybersecurity & Infrastructure", "P1", True, "paloaltonetworks.com", "https://jobs.paloaltonetworks.com/", ("palo alto networks",)),

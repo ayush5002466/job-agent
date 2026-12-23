@@ -29,7 +29,8 @@
     {"slug": "WesternDigital", "company": "Western Digital", "tier": "big_mnc"},
     {"slug": "Continental", "company": "Continental", "tier": "big_mnc"},
     {"slug": "PublicisSapient", "company": "Publicis Sapient", "tier": "big_mnc"},
-    {"slug": "ServiceNow", "company": "ServiceNow", "tier": "big_mnc"}
+    {"slug": "ServiceNow", "company": "ServiceNow", "tier": "big_mnc"},
+    {"slug": "Freshworks", "company": "Freshworks", "tier": "india_tech"}
   ],
   "greenhouse": [
     {"slug": "airbnb", "company": "Airbnb", "tier": "big_mnc"},

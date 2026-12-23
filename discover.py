@@ -200,6 +200,8 @@ def _insert_job(
     is_remote: bool = False,
     published_at: str | None = None,
     deadline_at: str | None = None,
+    source_job_id: str = "",
+    employment_type: str = "",
 ) -> int:
     title = fix_mojibake(title or "").strip()
     company = fix_mojibake(company or "Unknown").strip()
@@ -216,6 +218,8 @@ def _insert_job(
     pub_iso = _parse_real_published_at(cleaned_desc, explicit_pub=published_at)
     cls = get_company_classification(company, url=url)
     ckey = _canonical_job_key(cls["company_key"], title)
+    src_jid = (source_job_id or job_id.split("_")[-1])[:80]
+    emp_t = (employment_type or ("Internship" if "intern" in title.lower() else ("Graduate" if "graduate" in title.lower() or "new grad" in title.lower() else "")))[:40]
 
     if location:
         cleaned_desc = f"[Location: {location}] {cleaned_desc}"[:3000]
@@ -235,9 +239,10 @@ def _insert_job(
         """INSERT OR IGNORE INTO applications (
                job_id, company, title, url, description, status,
                company_priority, company_category, is_mnc_employer,
-               published_at, first_seen_at, deadline_at, canonical_key
+               published_at, first_seen_at, last_verified_at, deadline_at,
+               canonical_key, employment_type, source_job_id
            )
-           VALUES (?, ?, ?, ?, ?, 'DISCOVERED', ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, 'DISCOVERED', ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?, ?)""",
         (
             job_id,
             cls["company_name"] if cls["priority_tier"] in ("P0", "P1", "P2") else company,
@@ -250,6 +255,8 @@ def _insert_job(
             pub_iso,
             deadline_at,
             ckey,
+            emp_t,
+            src_jid,
         ),
     )
     if cur.rowcount:
@@ -260,6 +267,8 @@ def _insert_job(
             f"Discovered at {company} [{cls['priority_tier']}] ({location or 'Remote'})",
             source="discover",
         )
+    else:
+        con.execute("UPDATE applications SET last_verified_at=CURRENT_TIMESTAMP WHERE job_id=?", (job_id,))
     return cur.rowcount
 
 
@@ -693,7 +702,7 @@ def discover_eightfold(con) -> int:
         comp_24h = 0
         seen_ids = set()
         err_msg = ""
-        for q in ("software", "intern"):
+        for q in ("software", "intern", "graduate"):
             try:
                 r = requests.get(
                     base_url,
@@ -1441,8 +1450,10 @@ def discover_lever(con) -> int:
 
 
 def discover():
-    print("Discovering India & remote-worldwide jobs across 100+ Big MNCs, ATS registries & job portals...")
+    print("Discovering India & remote-worldwide jobs across 190+ MNCs, official ATS portals & PSU feeds...")
     con = get_db()
+    from sources import ats_connectors, psu_govt, source_detector
+
     sources = [
         ("Eightfold MNCs", discover_eightfold),
         ("Google Careers", discover_google_careers),
@@ -1451,6 +1462,8 @@ def discover():
         ("Ashby", discover_ashby),
         ("Lever", discover_lever),
         ("SmartRecruiters", discover_smartrecruiters),
+        ("Modular ATS Connectors", lambda c: ats_connectors.discover_additional_ats_sources(c, _load_registry(), _insert_job)),
+        ("PSU & Govt Portals", psu_govt.discover_psu_and_govt),
         ("Unstop", discover_unstop),
         ("Internshala", discover_internshala),
         ("Wellfound", discover_wellfound),
@@ -1473,10 +1486,13 @@ def discover():
             print(f"⚠️ Source {label} failed cleanly without halting pipeline: {exc}")
     con.commit()
     try:
-        import mnc_master
-        mnc_master.sync_mnc_master_table(con)
+        cov = source_detector.sync_source_registry(con)
+        print(
+            f"📡 Source Coverage -> Registered={cov['companies_registered']}, Verified Portals={cov['verified_career_portals']}, "
+            f"Working Integrations={cov['working_integrations']}, With Active={cov['with_active_vacancies']}, Eligible={cov['with_eligible_vacancies']}"
+        )
     except Exception as exc:
-        print(f"MNC Master table sync warning: {exc}")
+        print(f"MNC Master/Source registry sync warning: {exc}")
     summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
     print(f"New jobs discovered -> {summary} (Total: {sum(counts.values())})")
 
