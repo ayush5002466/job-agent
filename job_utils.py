@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import html
 import re
 from pathlib import Path
@@ -20,6 +21,13 @@ MNC_BRAND_HINTS = (
     "openai", "notion", "vercel", "supabase", "linear", "microsoft",
     "google", "nvidia", "sap", "ibm", "intel", "walmart", "paypal",
     "visa", "mastercard", "qualcomm", "uber", "figma", "cloudflare", "robinhood",
+    "barclays", "braze", "mixpanel", "roblox", "mindtickle", "jpmorgan",
+    "goldman sachs", "morgan stanley", "intuit", "broadcom", "amd", "arm",
+    "deloitte", "accenture", "infosys", "tcs", "hcl", "wipro",
+    "tech mahindra", "capgemini", "cognizant", "persistent", "ltimindtree",
+    "mphasis", "coforge", "zoho", "freshworks", "browserstack", "postman",
+    "razorpay", "zerodha", "flipkart", "swiggy", "zomato", "phonepe",
+    "groww", "confluent", "hashicorp", "grafana", "docker",
 )
 
 SKILL_CATALOG = [
@@ -50,6 +58,68 @@ def is_big_mnc(company: str) -> bool:
     """Return True if company name matches a known Big MNC or major global/India tech employer."""
     comp = fix_mojibake(company or "").lower()
     return any(m in comp for m in MNC_BRAND_HINTS)
+
+
+EXPIRED_DESC_RE = re.compile(
+    r"(?:no\s+longer\s+accepting\s+applications|position\s+has\s+been\s+(?:filled|closed)|"
+    r"job\s+(?:is|has\s+been)\s+closed|applications?\s+(?:are\s+)?closed|posting\s+has\s+expired|"
+    r"30\+\s*days?\s+ago)",
+    re.IGNORECASE,
+)
+
+
+def extract_job_age_days(description: str, fallback_ts: str | None = None) -> int | None:
+    """Parse posting age in days from [Posted: ...] tag or fallback DB timestamp."""
+    now = datetime.now(timezone.utc)
+    desc = description or ""
+    m = re.search(r"\[Posted:\s*([^\]]+)\]", desc, re.IGNORECASE)
+    if m:
+        raw = m.group(1).strip()
+        low = raw.lower()
+        if any(k in low for k in ("today", "just posted", "hours ago", "hour ago", "minutes ago")):
+            return 0
+        if "yesterday" in low:
+            return 1
+        d_m = re.search(r"(\d+)\+?\s*days?\s+ago", low)
+        if d_m:
+            return int(d_m.group(1))
+        w_m = re.search(r"(\d+)\+?\s*weeks?\s+ago", low)
+        if w_m:
+            return int(w_m.group(1)) * 7
+        mo_m = re.search(r"(\d+)\+?\s*months?\s+ago", low)
+        if mo_m:
+            return int(mo_m.group(1)) * 30
+        iso_m = re.match(r"^(\d{4}-\d{2}-\d{2})", raw)
+        if iso_m:
+            try:
+                dt = datetime.strptime(iso_m.group(1), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                return max(0, (now - dt).days)
+            except ValueError:
+                pass
+        for fmt in ("%B %d, %Y", "%b %d, %Y"):
+            try:
+                dt = datetime.strptime(raw, fmt).replace(tzinfo=timezone.utc)
+                return max(0, (now - dt).days)
+            except ValueError:
+                continue
+
+    if fallback_ts:
+        ts_clean = str(fallback_ts).strip()[:19]
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                dt = datetime.strptime(ts_clean[:len(fmt.replace("%Y", "2026").replace("%m", "01").replace("%d", "01").replace("%H", "00").replace("%M", "00").replace("%S", "00"))], fmt).replace(tzinfo=timezone.utc)
+                return max(0, (now - dt).days)
+            except ValueError:
+                continue
+    return None
+
+
+def is_job_expired(description: str, fallback_ts: str | None = None, max_age_days: int = 21) -> bool:
+    """Return True when a role is closed or older than 3 weeks (21 days)."""
+    if EXPIRED_DESC_RE.search(description or ""):
+        return True
+    age = extract_job_age_days(description, fallback_ts=fallback_ts)
+    return age is not None and age > max_age_days
 
 
 def analyze_skill_match(title: str, description: str, profile: dict | None = None) -> tuple[list[str], list[str]]:

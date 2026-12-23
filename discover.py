@@ -8,6 +8,7 @@ from job_utils import (
     clean_description,
     fix_mojibake,
     is_eligible_location,
+    is_job_expired,
     is_relevant_title,
     is_suspicious_or_unpaid,
 )
@@ -140,7 +141,7 @@ def _insert_job(
         return 0
 
     cleaned_desc = clean_description(description or "")
-    if is_suspicious_or_unpaid(title, company, cleaned_desc):
+    if is_suspicious_or_unpaid(title, company, cleaned_desc) or is_job_expired(cleaned_desc, max_age_days=21):
         return 0
     if location:
         cleaned_desc = f"[Location: {location}] {cleaned_desc}"[:3000]
@@ -202,7 +203,9 @@ def discover_ashby(con) -> int:
                 continue
             for j in r.json().get("jobs", []):
                 url = j.get("applyUrl") or j.get("jobUrl") or ""
-                desc = j.get("descriptionPlain") or j.get("descriptionHtml") or ""
+                posted = (j.get("publishedAt") or "")[:10]
+                prefix = f"[Posted: {posted}] " if posted else ""
+                desc = prefix + (j.get("descriptionPlain") or j.get("descriptionHtml") or "")
                 loc = str(j.get("location") or "")
                 is_remote = bool(j.get("isRemote"))
                 new += _insert_job(
@@ -923,6 +926,18 @@ def discover_mnc_careers(con) -> int:
             "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs",
             "https://adobe.wd5.myworkdayjobs.com/en-US/external_experienced",
         ),
+        (
+            "mastercard",
+            "Mastercard",
+            "https://mastercard.wd1.myworkdayjobs.com/wday/cxs/mastercard/CorporateCareers/jobs",
+            "https://mastercard.wd1.myworkdayjobs.com/en-US/CorporateCareers",
+        ),
+        (
+            "barclays",
+            "Barclays",
+            "https://barclays.wd3.myworkdayjobs.com/wday/cxs/barclays/External_Career_Site_Barclays/jobs",
+            "https://barclays.wd3.myworkdayjobs.com/en-US/External_Career_Site_Barclays",
+        ),
     ]
     india_city_re = re.compile(
         r"\b(india|bangalore|bengaluru|hyderabad|pune|chennai|noida|gurgaon|gurugram|mumbai)\b",
@@ -1058,6 +1073,9 @@ def discover_mnc_careers(con) -> int:
         ("waymo", "Waymo"),
         ("block", "Block"),
         ("nutanix", "Nutanix"),
+        ("braze", "Braze"),
+        ("mixpanel", "Mixpanel"),
+        ("roblox", "Roblox"),
     ]
     for token, company in mnc_greenhouse_boards:
         try:
@@ -1109,7 +1127,9 @@ def discover_mnc_careers(con) -> int:
                 continue
             for j in r.json().get("jobs", []):
                 url = j.get("applyUrl") or j.get("jobUrl") or ""
-                desc = j.get("descriptionPlain") or j.get("descriptionHtml") or ""
+                posted = (j.get("publishedAt") or "")[:10]
+                prefix = f"[Posted: {posted}] " if posted else ""
+                desc = prefix + (j.get("descriptionPlain") or j.get("descriptionHtml") or "")
                 loc = str(j.get("location") or "")
                 posted = (j.get("publishedAt") or "")[:10]
                 prefix = f"[Posted: {posted}] " if posted else ""
@@ -1140,6 +1160,7 @@ def discover_lever(con) -> int:
         ("meesho", "Meesho"),
         ("cred", "CRED"),
         ("coupa", "Coupa"),
+        ("mindtickle", "Mindtickle"),
     ]
     for slug, company in lever_boards:
         try:

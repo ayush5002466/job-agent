@@ -13,6 +13,7 @@ from job_utils import (
     FOREIGN_ONSITE_RE,
     INDIA_OR_GLOBAL_LOC_RE,
     is_eligible_location,
+    is_job_expired,
     is_relevant_title,
     is_suspicious_or_unpaid,
 )
@@ -111,9 +112,9 @@ def cleanup_ineligible():
         except Exception:
             pass
     rows = con.execute(
-        """SELECT job_id, company, title, url, description
+        """SELECT job_id, company, title, url, description, created_at
            FROM applications
-           WHERE status IN ('DISCOVERED', 'ERROR', 'SCORED', 'DRAFTED', 'AWAITING_APPROVAL', 'APPLY_ON_SITE', 'UNKNOWN', 'UNSUPPORTED_FORM')"""
+           WHERE status IN ('DISCOVERED', 'ERROR', 'SCORED', 'DRAFTED', 'AWAITING_APPROVAL', 'APPLY_ON_SITE', 'NEEDS_MANUAL_CAPTCHA', 'UNKNOWN', 'UNSUPPORTED_FORM')"""
     ).fetchall()
     removed = 0
     seen_portal_keys = set()
@@ -130,6 +131,8 @@ def cleanup_ineligible():
         reason = ""
         if jid.startswith("wwr_") or "weworkremotely.com" in url.lower():
             reason = "Removed WeWorkRemotely listing."
+        elif is_job_expired(desc, fallback_ts=r["created_at"], max_age_days=21):
+            reason = "Expired (>3 weeks old) or closed position."
         elif is_suspicious_or_unpaid(title, company, desc):
             reason = "Excluded unpaid, fee-charging, or known spam listing."
         elif not is_relevant_title(title):
@@ -535,6 +538,7 @@ if __name__ == "__main__":
         import knowledge
 
         knowledge.sync_knowledge_base(poll_gmail=False)
+        knowledge.generate_strategic_brief(con=get_db())
     except Exception as e:
         print(f"Post-run knowledge update skipped: {e}")
     print("🏁 Done.")

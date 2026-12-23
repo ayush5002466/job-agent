@@ -2,8 +2,11 @@ import re
 from db import get_db, update_status
 from job_utils import (
     clean_description,
+    extract_job_age_days,
+    is_big_mnc,
     is_early_career,
     is_eligible_location,
+    is_job_expired,
     is_relevant_title,
 )
 
@@ -64,16 +67,32 @@ STACK_KEYWORDS = (
 )
 
 
-def _score_job_rules(title: str, description: str) -> tuple[str, int, str]:
-    """Score a job deterministically in 0ms without burning LLM quota."""
+def _score_job_rules(title: str, description: str, company: str = "", created_at: str | None = None) -> tuple[str, int, str]:
+    """Score a job deterministically in 0ms with 24h freshness and Big MNC edge."""
     desc_lower = description.lower()
     combined_lower = f"{title} {description}".lower()
 
     if DISQUALIFIER_RE.search(desc_lower):
         return "REJECTED", 20, "Requires US/UK/EU work authorization, clearance, or PhD."
 
+    if is_job_expired(description, fallback_ts=created_at, max_age_days=21):
+        return "REJECTED", 10, "Expired (>3 weeks old) or closed position."
+
+    age_days = extract_job_age_days(description, fallback_ts=created_at)
+    fresh_bonus = 7 if (age_days is not None and age_days <= 1) else (3 if (age_days is not None and age_days <= 3) else 0)
+    mnc_bonus = 4 if is_big_mnc(company) else 0
+    tags = []
+    if age_days is not None and age_days <= 1:
+        tags.append("[FIRST-24H]")
+    elif age_days is not None and age_days <= 3:
+        tags.append("[FRESH <=3d]")
+    if mnc_bonus:
+        tags.append("[MNC]")
+    tag_prefix = f"{' '.join(tags)} " if tags else ""
+
     if is_early_career(title):
-        return "SCORED", 85, "Early-career software/backend role matching candidate profile."
+        score_val = min(96, 85 + fresh_bonus + mnc_bonus)
+        return "SCORED", score_val, f"{tag_prefix}Early-career software/backend role matching candidate profile."
 
     if EXPERIENCE_REQ_RE.search(desc_lower):
         return "REJECTED", 25, "Requires 3+ years of full-time experience."
@@ -81,8 +100,8 @@ def _score_job_rules(title: str, description: str) -> tuple[str, int, str]:
     hits = [kw for kw in STACK_KEYWORDS if kw in combined_lower]
     if len(hits) >= 2:
         matched = ", ".join(hits[:5])
-        score_val = min(80, 55 + len(hits) * 3)
-        return "SCORED", score_val, f"Backend/software match on skills: {matched}."
+        score_val = min(92, 55 + len(hits) * 3 + fresh_bonus + mnc_bonus)
+        return "SCORED", score_val, f"{tag_prefix}Backend/software match on skills: {matched}."
 
     return "REJECTED", 29, "Low overlap with candidate's Java/Python/Spring Boot backend stack."
 
@@ -139,7 +158,7 @@ def score_pending():
             continue
 
         desc = clean_description(raw_desc)
-        new_status, score_val, rationale = _score_job_rules(title, desc)
+        new_status, score_val, rationale = _score_job_rules(title, desc, company=company, created_at=j["created_at"])
         update_status(con, j["job_id"], new_status, score=score_val, rationale=rationale)
         print(f" -> {company} — {title}: {score_val} ({new_status})")
 

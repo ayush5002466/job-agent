@@ -5,7 +5,16 @@ import os
 import re
 
 from db import get_db
-from job_utils import fix_mojibake, is_big_mnc, is_early_career
+from job_utils import (
+    analyze_skill_match,
+    chat_json_with_fallback,
+    extract_job_age_days,
+    fix_mojibake,
+    is_big_mnc,
+    is_early_career,
+    is_job_expired,
+    load_profile,
+)
 from otp_reader import _extract_body
 
 BOUNCE_RE = re.compile(
@@ -394,7 +403,18 @@ def decide_job_action(con, job_row, captcha_companies: set[str] | None = None) -
     url = (job_row["url"] or "").strip()
     score_val = float(job_row["score"] or 0)
     desc = job_row["description"] or ""
+    created_at = job_row["created_at"] if "created_at" in job_row.keys() else None
     ckey = _norm_company(company)
+
+    if is_job_expired(desc, fallback_ts=created_at, max_age_days=21):
+        return {
+            "status": "REJECTED",
+            "decision": "EXPIRE_STALE_3W",
+            "priority": 0.0,
+            "confidence": 0.98,
+            "reasoning": "Closed or older than 21 days (3-week window expired).",
+            "facts": ["expired_3w"],
+        }
 
     kb = con.execute("SELECT * FROM company_knowledge WHERE company_key=?", (ckey,)).fetchone()
     facts = []
@@ -403,15 +423,23 @@ def decide_job_action(con, job_row, captcha_companies: set[str] | None = None) -
     captcha_cnt = kb["captcha_count"] if kb else 0
 
     priority = score_val
+    matched_skills, _ = analyze_skill_match(title, desc)
+    if matched_skills:
+        priority += min(12.0, len(matched_skills) * 2.0)
+        facts.append(f"skills={len(matched_skills)}")
     if is_early_career(title):
         priority += 15
         facts.append("early_career_match")
     if is_big_mnc(company):
-        priority += 10
+        priority += 12
         facts.append("big_mnc")
-    if re.search(r"\[Posted:\s*(?:Today|2026-12-\d{2})", desc, re.I):
-        priority += 8
-        facts.append("freshly_posted")
+    age_days = extract_job_age_days(desc, fallback_ts=created_at)
+    if age_days is not None and age_days <= 1:
+        priority += 25
+        facts.append("first_24h_strike")
+    elif age_days is not None and age_days <= 3:
+        priority += 12
+        facts.append("fresh_72h")
 
     lower_url = url.lower()
     is_manual = any(h in lower_url for h in MANUAL_HOSTS)
@@ -491,11 +519,22 @@ def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> 
             "SELECT subject FROM knowledge_facts WHERE predicate='email_outcome' AND object='auto_responder'"
         ).fetchall()
     }
-    high_job_companies = {
-        _norm_company(r[0])
-        for r in con.execute("SELECT DISTINCT company FROM applications WHERE COALESCE(score, 0) >= 80").fetchall()
-        if r[0]
-    }
+    high_job_companies = set()
+    fresh_24h_companies = set()
+    fresh_3d_companies = set()
+    for ar in con.execute(
+        "SELECT company, description, created_at FROM applications WHERE COALESCE(score, 0) >= 60 AND status != 'REJECTED'"
+    ).fetchall():
+        cname = ar["company"]
+        if not cname or is_job_expired(ar["description"] or "", fallback_ts=ar["created_at"], max_age_days=21):
+            continue
+        nk = _norm_company(cname)
+        high_job_companies.add(nk)
+        ad = extract_job_age_days(ar["description"] or "", fallback_ts=ar["created_at"])
+        if ad is not None and ad <= 1:
+            fresh_24h_companies.add(nk)
+        elif ad is not None and ad <= 3:
+            fresh_3d_companies.add(nk)
 
     scored = []
     for row in queued:
@@ -525,18 +564,27 @@ def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> 
         if is_big_mnc(comp):
             utility += 22.0
             facts.append("big_mnc")
-        if ckey in high_job_companies:
-            utility += 18.0
-            facts.append("active_high_score_job")
+        if ckey in fresh_24h_companies:
+            utility += 30.0
+            facts.append("first_24h_referral_window")
+        elif ckey in fresh_3d_companies:
+            utility += 20.0
+            facts.append("fresh_72h_referral_window")
+        elif ckey in high_job_companies:
+            utility += 15.0
+            facts.append("active_open_role_referral")
         if kb and kb["hr_human_reply_count"] > 0:
             utility += 25.0
             facts.append("memory=human_responsive")
-        if any(em.startswith(p) for p in ("careers@", "jobs@", "recruiting@", "talent@", "hr@", "internship@")):
+        if any(tok in em.split("@", 1)[0] for tok in ("ceo", "founder", "cto", "hiring-manager", "eng-hiring", "hiring")):
+            utility += 14.0
+            facts.append("hiring_manager_or_exec")
+        elif any(em.startswith(p) for p in ("careers@", "jobs@", "recruiting@", "talent@", "hr@", "internship@")):
             utility += 10.0
             facts.append("direct_recruiting_alias")
-        if row["source"] == "HN Who's Hiring":
+        if row["source"] in ("HN Who's Hiring", "Company Leadership Page"):
             utility += 12.0
-            facts.append("source=hn_hiring_manager")
+            facts.append("direct_team_contact")
         if dom in ("gmail.com", "yahoo.com", "outlook.com", "hotmail.com"):
             utility -= 10.0
             facts.append("webmail_domain")
@@ -564,3 +612,83 @@ def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> 
         )
     con.commit()
     return [(item[1], item[2]) for item in chosen]
+
+
+def generate_strategic_brief(con=None) -> str:
+    """Hybrid Model + Knowledge Agent intelligence: prioritize top <24h strike roles and resume keywords."""
+    con = con or get_db()
+    recent_brief = con.execute(
+        """SELECT reasoning FROM decision_log
+           WHERE decision='STRATEGIC_PLAN' AND created_at >= datetime('now', '-6 hours')
+           ORDER BY id DESC LIMIT 1"""
+    ).fetchone()
+    if recent_brief:
+        return recent_brief["reasoning"] or ""
+
+    rows = con.execute(
+        """SELECT job_id, company, title, description, score, status, created_at
+           FROM applications
+           WHERE status IN ('AWAITING_APPROVAL', 'APPLY_ON_SITE', 'NEEDS_MANUAL_CAPTCHA')
+             AND COALESCE(score, 0) >= 60
+           ORDER BY COALESCE(score, 0) DESC, id DESC LIMIT 80"""
+    ).fetchall()
+    profile = load_profile()
+    fresh_targets = []
+    skill_gaps: dict[str, int] = {}
+    for r in rows:
+        desc = r["description"] or ""
+        if is_job_expired(desc, fallback_ts=r["created_at"], max_age_days=21):
+            continue
+        age = extract_job_age_days(desc, fallback_ts=r["created_at"])
+        matched, extras = analyze_skill_match(r["title"] or "", desc, profile=profile)
+        for ex in extras:
+            skill_gaps[ex] = skill_gaps.get(ex, 0) + 1
+        fresh_targets.append((
+            0 if (age is not None and age <= 1) else (age if age is not None else 9),
+            1 if is_big_mnc(r["company"] or "") else 0,
+            int(r["score"] or 0),
+            r["company"] or "",
+            r["title"] or "",
+            matched[:5],
+        ))
+    fresh_targets.sort(key=lambda x: (x[0], -x[1], -x[2]))
+    top5 = fresh_targets[:5]
+    top_gaps = [k for k, _ in sorted(skill_gaps.items(), key=lambda x: -x[1])[:4]]
+
+    summary_txt = ""
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if api_key and top5:
+        try:
+            from groq import Groq
+
+            lines = [f"- {t[3]} | {t[4]} (age={t[0]}d, mnc={t[1]}, score={t[2]}, skills={t[5]})" for t in top5]
+            prompt = (
+                "Analyze these top live engineering roles for candidate Ayush Saraswat (Java 21, Spring Boot, PostgreSQL 17, Docker, Python, Playwright).\n"
+                + "\n".join(lines)
+                + f"\nMost requested adjacent stack items in active JDs: {top_gaps}.\n"
+                + 'Return JSON with one concise 1-sentence edge strategy ("strategy") focusing on first-24h speed and warm referrals.'
+            )
+            data = chat_json_with_fallback(Groq(api_key=api_key), prompt)
+            summary_txt = (data.get("strategy") or "").strip()[:360]
+        except Exception:
+            summary_txt = ""
+
+    if not summary_txt:
+        lead = f"{top5[0][3]} ({top5[0][4]})" if top5 else "active <24h roles"
+        gap_str = f" Key JD keywords to foreground: {', '.join(top_gaps)}." if top_gaps else ""
+        summary_txt = f"First-24h Strike Mode: prioritize {lead} + warm hiring-manager referrals before early applicant queues close.{gap_str}"
+
+    store_fact(con, "agent_model", "strategic_focus", summary_txt, 0.92, "hybrid_model")
+    log_decision(
+        con,
+        "strategy",
+        "daily_strike_plan",
+        top5[0][3] if top5 else "Portfolio",
+        "STRATEGIC_PLAN",
+        95.0,
+        0.92,
+        summary_txt,
+        [f"top_targets={len(top5)}", f"adjacent_skills={','.join(top_gaps)}"],
+    )
+    con.commit()
+    return summary_txt

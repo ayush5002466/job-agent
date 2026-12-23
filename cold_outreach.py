@@ -18,10 +18,13 @@ from job_utils import (
     BLOCKED_SPAM_COMPANIES,
     FOREIGN_ONSITE_RE,
     TECH_ROLE_RE,
+    analyze_skill_match,
     chat_json_with_fallback,
+    extract_job_age_days,
     fix_mojibake,
     is_big_mnc,
     is_eligible_location,
+    is_job_expired,
     is_suspicious_or_unpaid,
     load_profile,
 )
@@ -30,7 +33,8 @@ EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(?:com|org|net|io|c
 HR_LOCAL_RE = re.compile(
     r"(hr|career|careers|job|jobs|talent|recruit|recruitment|recruiting|hiring|"
     r"intern|internships|campus|university|earlycareer|early|resume|resumes|fresher|join|"
-    r"ceo|founder|founders|cofounder|cto|people|peopleops)",
+    r"ceo|founder|founders|cofounder|cto|people|peopleops|"
+    r"hiring-manager|hiringmanager|eng-hiring|engineering-hiring|techlead|tech-recruiting|talent-acquisition)",
     re.I,
 )
 LEADERSHIP_LOCAL_RE = re.compile(r"\b(?:ceo|founder|founders|cofounder|cto)\b", re.I)
@@ -720,7 +724,12 @@ def discover_hr_contacts(con=None) -> int:
     return total
 
 
-def _fallback_cold_email(company: str, role_focus: str, profile: dict) -> tuple[str, str]:
+def _fallback_cold_email(
+    company: str,
+    role_focus: str,
+    profile: dict,
+    referral_ctx: dict | None = None,
+) -> tuple[str, str]:
     name = profile.get("name", "Ayush Saraswat")
     links = profile.get("links") or {}
     github = links.get("github", "https://github.com/ayush5002466")
@@ -728,6 +737,30 @@ def _fallback_cold_email(company: str, role_focus: str, profile: dict) -> tuple[
     phone = profile.get("phone", "+919555171241")
 
     role_text = (role_focus or "Software & Backend Engineering").strip()
+    if referral_ctx and referral_ctx.get("title"):
+        open_title = referral_ctx["title"]
+        open_url = referral_ctx.get("url") or ""
+        matched = referral_ctx.get("matched_skills") or []
+        age_days = referral_ctx.get("age_days")
+        fresh_note = "just posted within the last 24 hours " if (age_days is not None and age_days <= 1) else ""
+        skill_note = f" (matching {', '.join(matched[:4])})" if matched else ""
+        url_line = f"\nRole link: {open_url}" if open_url else ""
+        subject = f"Warm Referral / Hiring Manager Inquiry: {open_title} at {company} — {name}"
+        body = (
+            f"Hello {company} Team,\n\n"
+            f"I noticed the {open_title} opening {fresh_note}at {company} and wanted to reach out directly regarding a quick warm referral "
+            f"or hiring manager review.{url_line}\n\n"
+            f"I am {name}, a third-year B.Tech CSE (AI) student at PSIT, AKTU (Kanpur, India, graduating 2028){skill_note}. "
+            f"Recently, I built a Dockerized Task Manager REST API (Java 21, Spring Boot, Spring Data JPA, PostgreSQL 17, JUnit 5) "
+            f"and an Autonomous AI Job Agent (Python, SQLite, Playwright, GitHub Actions).\n\n"
+            f"I have attached my resume PDF—if this aligns with the hiring team's needs, I would be truly grateful if you could point me to the hiring manager or consider passing my profile along.\n\n"
+            f"Best regards,\n{name}\n"
+            f"GitHub: {github}\n"
+            f"Portfolio: {portfolio}\n"
+            f"Phone: {phone}\n"
+        )
+        return subject[:160], body
+
     subject = f"Software / Backend Engineering Intern & Entry-Level Inquiry — {company} ({name})"
     body = (
         f"Hello {company} Recruiting Team,\n\n"
@@ -746,38 +779,77 @@ def _fallback_cold_email(company: str, role_focus: str, profile: dict) -> tuple[
     return subject[:160], body
 
 
-def _lookup_company_context(con, company: str, role_focus: str) -> str:
-    """Enrich cold email context using any matching open role in applications."""
+def _find_open_role_context(con, company: str, profile: dict | None = None) -> dict | None:
+    """Find the freshest non-expired (<=21d) active role at company for Hiring Manager / Warm Referral outreach."""
     if con is None or not company:
-        return role_focus
+        return None
     try:
-        row = con.execute(
-            """SELECT title FROM applications
-               WHERE LOWER(company) = LOWER(?) AND COALESCE(score, 0) >= 60
-               ORDER BY COALESCE(score, 0) DESC, id DESC LIMIT 1""",
+        rows = con.execute(
+            """SELECT title, url, description, score, created_at FROM applications
+               WHERE LOWER(company) = LOWER(?) AND COALESCE(score, 0) >= 60 AND status != 'REJECTED'
+               ORDER BY COALESCE(score, 0) DESC, id DESC LIMIT 8""",
             (company.strip(),),
-        ).fetchone()
-        if row and row["title"] and row["title"].lower() not in (role_focus or "").lower():
-            return f"{row['title']} ({role_focus})" if role_focus else row["title"]
+        ).fetchall()
+        candidates = []
+        for row in rows:
+            desc = row["description"] or ""
+            if is_job_expired(desc, fallback_ts=row["created_at"], max_age_days=21):
+                continue
+            age = extract_job_age_days(desc, fallback_ts=row["created_at"])
+            matched, _ = analyze_skill_match(row["title"] or "", desc, profile=profile)
+            candidates.append((
+                0 if (age is not None and age <= 1) else (age if age is not None else 10),
+                -(row["score"] or 0),
+                {
+                    "title": row["title"] or "",
+                    "url": row["url"] or "",
+                    "age_days": age,
+                    "matched_skills": matched,
+                },
+            ))
+        if candidates:
+            candidates.sort(key=lambda x: (x[0], x[1]))
+            return candidates[0][2]
     except Exception:
         pass
+    return None
+
+
+def _lookup_company_context(con, company: str, role_focus: str) -> str:
+    """Enrich cold email context using the freshest open non-expired role in applications."""
+    ctx = _find_open_role_context(con, company)
+    if ctx and ctx["title"] and ctx["title"].lower() not in (role_focus or "").lower():
+        return f"{ctx['title']} ({role_focus})" if role_focus else ctx["title"]
     return role_focus
 
 
 def draft_cold_email(company: str, role_focus: str, profile: dict, con=None) -> tuple[str, str]:
-    """Generate a concise tailored cold email grounded in profile.yaml facts and live role context."""
+    """Generate a concise tailored cold email / warm-referral Hiring Manager pitch grounded in profile facts."""
+    referral_ctx = _find_open_role_context(con, company, profile=profile)
     enriched_focus = _lookup_company_context(con, company, role_focus)
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
-        return _fallback_cold_email(company, enriched_focus, profile)
+        return _fallback_cold_email(company, enriched_focus, profile, referral_ctx=referral_ctx)
 
     links = profile.get("links") or {}
-    prompt = f"""Write a short, high-signal cold outreach email to the HR/Recruiting team at {company}.
+    referral_block = ""
+    outreach_goal = f"HR/Recruiting/Leadership team at {company}"
+    if referral_ctx and referral_ctx.get("title"):
+        outreach_goal = f"Hiring Manager / Team Contact at {company} asking politely for a warm referral or brief hiring manager review"
+        age_txt = "posted within the last 24h" if (referral_ctx.get("age_days") is not None and referral_ctx["age_days"] <= 1) else "currently open"
+        skills_txt = ", ".join(referral_ctx.get("matched_skills") or []) or "Java 21, Spring Boot, Python, Docker"
+        referral_block = (
+            f"\n- Active Open Role ({age_txt}): {referral_ctx['title']}"
+            f"\n- Role URL: {referral_ctx.get('url', '')}"
+            f"\n- Key Matched Resume Skills: {skills_txt}"
+            "\n- Ask politely for a quick referral or forwarding to the hiring manager (do NOT claim you already know them)."
+        )
+
+    prompt = f"""Write a short, high-signal email to the {outreach_goal}.
 
 TARGET CONTEXT:
 - Company: {company}
-- Specific team/role/product focus: {enriched_focus or 'Software / Backend Engineering Intern & Entry-Level roles'}
-(Explicitly reference this context naturally in the opening sentence if it names a real role or product.)
+- Specific team/role/product focus: {enriched_focus or 'Software / Backend Engineering Intern & Entry-Level roles'}{referral_block}
 
 CANDIDATE FACTS (STRICT — USE ONLY THESE):
 - Name: {profile.get('name', 'Ayush Saraswat')}
@@ -791,7 +863,7 @@ CANDIDATE FACTS (STRICT — USE ONLY THESE):
 
 RULES:
 - 115-150 words body, crisp and respectful, mention resume PDF is attached.
-- Do not invent prior full-time experience, fake metrics, or fake contacts.
+- Do not invent prior full-time experience, fake metrics, or fake acquaintance.
 - Return JSON only: {{"subject": "...", "body": "..."}}"""
 
     try:
@@ -803,7 +875,7 @@ RULES:
             return subj[:160], body
     except Exception as e:
         print(f"Groq cold email draft fallback ({company}): {e}")
-    return _fallback_cold_email(company, enriched_focus, profile)
+    return _fallback_cold_email(company, enriched_focus, profile, referral_ctx=referral_ctx)
 
 
 def draft_followup_email(company: str, orig_subject: str, role_focus: str, profile: dict) -> tuple[str, str]:
