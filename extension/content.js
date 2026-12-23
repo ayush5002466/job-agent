@@ -56,7 +56,8 @@
     "coinbase.com",
     "robinhood.com",
     "figma.com",
-    "canonical.com"
+    "canonical.com",
+    "careerhound.io"
   ];
 
   let cachedJobsData = null;
@@ -715,38 +716,50 @@
     const iconUrl = chrome.runtime.getURL("icons/icon48.png");
     const jobBadge = lastMatchedJob
       ? `${lastMatchedJob.company} · ${lastMatchedJob.title.slice(0, 34)}`
-      : "AI Job Agent";
+      : "CareerOS Extension";
+    const metaTags = [];
+    if (lastMatchedJob?.freshness === "First 24h") metaTags.push("🔥 <24h");
+    if (lastMatchedJob?.is_mnc) metaTags.push("🏢 MNC");
+    if (lastMatchedJob?.strategy && lastMatchedJob.strategy !== "EXPLORE") metaTags.push(lastMatchedJob.strategy);
+    if (lastMatchedJob?.outreach_status && lastMatchedJob.outreach_status !== "NONE") {
+      metaTags.push(`✉️ ${lastMatchedJob.outreach_status}`);
+    }
+    const metaLine = metaTags.join(" · ");
+    const skillsLine = Array.isArray(lastMatchedJob?.matched_skills) && lastMatchedJob.matched_skills.length
+      ? `Skills: ${lastMatchedJob.matched_skills.join(", ")}`
+      : "";
     const coverText = lastMatchedJob?.cover_letter || PROFILE.defaultCoverLetter;
 
     shadow.innerHTML = `
       <style>
         .ja-wrap { display:flex; flex-direction:column; align-items:flex-end; gap:10px; }
         .ja-card {
-          display:none; width:min(275px, calc(100vw - 32px)); background:#0f172a; color:#f8fafc;
-          border:1px solid rgba(56,189,248,0.4); border-radius:14px;
-          box-shadow:0 16px 40px rgba(0,0,0,0.45); padding:12px; font-size:12px;
+          display:none; width:min(295px, calc(100vw - 32px)); background:linear-gradient(160deg, #0b1120 0%, #111827 100%); color:#f8fafc;
+          border:1px solid rgba(56,189,248,0.35); border-radius:16px;
+          box-shadow:0 18px 44px rgba(0,0,0,0.55); padding:13px; font-size:12px;
         }
         .ja-card.open { display:block; }
         .ja-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
-        .ja-title { font-weight:700; font-size:13px; color:#38bdf8; }
+        .ja-title { font-weight:800; font-size:13px; background:linear-gradient(90deg, #38bdf8, #818cf8); -webkit-background-clip:text; -webkit-text-fill-color:transparent; }
         .ja-close { background:none; border:none; color:#94a3b8; cursor:pointer; font-size:17px; line-height:1; }
-        .ja-job { font-size:11px; color:#cbd5e1; margin-bottom:7px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .ja-job { font-size:11.5px; font-weight:600; color:#e2e8f0; margin-bottom:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .ja-tags { font-size:10px; color:#38bdf8; margin-bottom:6px; line-height:1.35; }
         .ja-status {
-          background:rgba(30,41,59,0.95); border-left:3px solid #22c55e; padding:6px 8px;
-          border-radius:6px; font-size:11.5px; color:#e2e8f0; margin-bottom:9px; line-height:1.35;
+          background:rgba(15,23,42,0.9); border-left:3px solid #10b981; padding:7px 9px;
+          border-radius:8px; font-size:11px; color:#cbd5e1; margin-bottom:9px; line-height:1.35;
         }
         .ja-primary {
-          width:100%; background:linear-gradient(135deg,#4f46e5,#06b6d4); color:#fff; border:none;
-          border-radius:8px; padding:8px; font-weight:700; font-size:12px; cursor:pointer; margin-bottom:8px;
+          width:100%; background:linear-gradient(135deg,#6366f1,#06b6d4); color:#fff; border:none;
+          border-radius:9px; padding:9px; font-weight:700; font-size:12px; cursor:pointer; margin-bottom:8px;
         }
         .ja-grid { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
         .ja-copy {
-          background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:6px;
+          background:rgba(30,41,59,0.85); color:#e2e8f0; border:1px solid rgba(148,163,184,0.22); border-radius:7px;
           padding:5px; font-size:10.5px; cursor:pointer; text-align:center;
         }
         .ja-fab {
-          width:50px; height:50px; border-radius:9999px; border:2px solid rgba(255,255,255,0.85);
-          background:linear-gradient(135deg,#4f46e5,#06b6d4); box-shadow:0 8px 24px rgba(15,23,42,0.5);
+          width:50px; height:50px; border-radius:9999px; border:2px solid rgba(56,189,248,0.8);
+          background:linear-gradient(135deg,#6366f1,#06b6d4); box-shadow:0 8px 24px rgba(6,182,212,0.35);
           cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0;
         }
         .ja-fab img { width:32px; height:32px; border-radius:50%; pointer-events:none; }
@@ -754,10 +767,11 @@
       <div class="ja-wrap">
         <div class="ja-card" id="ja-card">
           <div class="ja-head">
-            <span class="ja-title">Job Agent</span>
+            <span class="ja-title">CareerOS Extension</span>
             <button class="ja-close" id="ja-close" title="Close">×</button>
           </div>
           <div class="ja-job" id="ja-job-title"></div>
+          ${metaLine || skillsLine ? `<div class="ja-tags">${metaLine}${metaLine && skillsLine ? "<br/>" : ""}${skillsLine}</div>` : ""}
           <div class="ja-status" id="ja-status">Click Fill to complete form & attach PDF.</div>
           <button class="ja-primary" id="ja-fill-btn">Fill Form & Attach Resume</button>
           <div class="ja-grid">

@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 import html
+import json
 import os
 from pathlib import Path
 import re
@@ -672,9 +673,45 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 35) -> int:
     return added
 
 
+def _sync_manual_cold_contacts(con) -> int:
+    """Ingest user-added HR/Hiring Manager/CEO referral contacts from local & GitHub manual_cold_contacts.json."""
+    entries: list[dict] = []
+    local_path = Path("data/manual_cold_contacts.json")
+    try:
+        if local_path.exists():
+            raw = json.loads(local_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                entries.extend(x for x in raw if isinstance(x, dict))
+    except Exception:
+        pass
+    try:
+        resp = requests.get(
+            "https://raw.githubusercontent.com/ayush5002466/job-agent/main/data/manual_cold_contacts.json",
+            timeout=8,
+        )
+        if resp.status_code == 200 and isinstance(resp.json(), list):
+            entries.extend(x for x in resp.json() if isinstance(x, dict))
+    except Exception:
+        pass
+
+    added = 0
+    for item in entries:
+        em = (item.get("email") or "").strip().lower()
+        comp = (item.get("company") or "").strip()
+        role_focus = (item.get("role_focus") or "Hiring Manager / Warm Referral").strip()
+        src = (item.get("source") or "Manual Hiring Manager / Referral").strip()
+        src_url = (item.get("source_url") or "").strip()
+        if not em or not _is_valid_hr_email(em, require_hr_keyword=False):
+            continue
+        added += _queue_contact(con, em, comp, role_focus, src, src_url)
+    return added
+
+
 def discover_hr_contacts(con=None) -> int:
     """Run all automated HR/recruiting email finders and return newly queued count."""
     con = con or get_db()
+    _ensure_tables(con)
+    n_manual = _sync_manual_cold_contacts(con)
     # Clean up malformed URL-encoded %20 emails and auto-responder queues
     con.execute(
         """UPDATE cold_emails
@@ -718,9 +755,9 @@ def discover_hr_contacts(con=None) -> int:
     n_ats = _discover_from_ats_boards(con, max_boards_per_run=10)
     n_mnc = _discover_from_mnc_pages(con, max_domains_per_run=35)
     con.commit()
-    total = n_db + n_hn + n_gh + n_ats + n_mnc
+    total = n_manual + n_db + n_hn + n_gh + n_ats + n_mnc
     if total:
-        print(f"📧 Discovered {total} new HR/recruiting contacts (DB: {n_db}, HN: {n_hn}, GH MNC: {n_gh}, ATS: {n_ats}, MNC Pages: {n_mnc}).")
+        print(f"📧 Discovered {total} new HR/CEO/HM contacts (Manual: {n_manual}, DB: {n_db}, HN: {n_hn}, GH MNC: {n_gh}, ATS: {n_ats}, MNC Pages: {n_mnc}).")
     return total
 
 

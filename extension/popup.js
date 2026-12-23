@@ -33,7 +33,11 @@ function renderPopup() {
 
     const metaDiv = document.createElement("div");
     metaDiv.className = "item-meta";
-    metaDiv.textContent = `Score: ${job.score ?? 0}`;
+    const parts = [`Score: ${job.score ?? 0}`];
+    if (job.freshness === "First 24h") parts.push("🔥 <24h");
+    if (job.is_mnc) parts.push("MNC");
+    if (job.outreach_status && job.outreach_status !== "NONE") parts.push(`✉️ ${job.outreach_status}`);
+    metaDiv.textContent = parts.join(" · ");
 
     a.appendChild(titleDiv);
     a.appendChild(metaDiv);

@@ -12,6 +12,10 @@ from db import get_db, update_status
 from job_utils import (
     FOREIGN_ONSITE_RE,
     INDIA_OR_GLOBAL_LOC_RE,
+    analyze_skill_match,
+    extract_job_age_days,
+    fix_mojibake,
+    is_big_mnc,
     is_eligible_location,
     is_job_expired,
     is_relevant_title,
@@ -463,11 +467,29 @@ def rescue_stranded_jobs():
 
 
 def export_extension_jobs():
-    """Export lightweight JSON index for the Chrome/Edge Job Agent floating extension."""
+    """Export enriched connected JSON index for Chrome/Edge Job Agent extension & mobile sync."""
     con = get_db()
     rows = con.execute(
-        "SELECT job_id, company, title, url, score, status, draft_answers FROM applications"
+        "SELECT job_id, company, title, url, description, score, status, draft_answers, created_at FROM applications"
     ).fetchall()
+    kb_map = {}
+    try:
+        for kr in con.execute("SELECT company_name, strategy FROM company_knowledge").fetchall():
+            if kr["company_name"]:
+                kb_map[re.sub(r"[^a-z0-9]+", " ", fix_mojibake(kr["company_name"]).lower()).strip()] = kr["strategy"]
+    except Exception:
+        pass
+    outreach_map = {}
+    try:
+        for cr in con.execute(
+            "SELECT company, email, status FROM cold_emails ORDER BY CASE status WHEN 'SENT' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, id DESC"
+        ).fetchall():
+            ck = re.sub(r"[^a-z0-9]+", " ", fix_mojibake(cr["company"] or "").lower()).strip()
+            if ck and ck not in outreach_map:
+                outreach_map[ck] = (cr["status"], cr["email"])
+    except Exception:
+        pass
+
     counts = {
         "apply_yourself": sum(1 for r in rows if r["status"] == "APPLY_ON_SITE"),
         "auto_queue": sum(1 for r in rows if r["status"] in ("DRAFTED", "AWAITING_APPROVAL")),
@@ -478,7 +500,13 @@ def export_extension_jobs():
     active = [
         r for r in rows if r["status"] in ("APPLY_ON_SITE", "AWAITING_APPROVAL", "DRAFTED", "NEEDS_MANUAL_CAPTCHA")
     ]
-    active.sort(key=lambda r: (r["score"] or 0), reverse=True)
+
+    def _ext_sort(r):
+        age = extract_job_age_days(r["description"] or "", fallback_ts=r["created_at"])
+        is_24h = 1 if (age is not None and age <= 1) else 0
+        return (is_24h, 1 if is_big_mnc(r["company"] or "") else 0, r["score"] or 0)
+
+    active.sort(key=_ext_sort, reverse=True)
     jobs_out = []
     for r in active[:500]:
         cover = ""
@@ -488,13 +516,25 @@ def export_extension_jobs():
                 cover = (ans[0].get("answer") or "")[:2000]
         except Exception:
             pass
+        comp = r["company"] or ""
+        ck = re.sub(r"[^a-z0-9]+", " ", fix_mojibake(comp).lower()).strip()
+        age = extract_job_age_days(r["description"] or "", fallback_ts=r["created_at"])
+        fresh_lbl = "First 24h" if (age is not None and age <= 1) else ("Fresh <=3d" if (age is not None and age <= 3) else "Open")
+        matched, _ = analyze_skill_match(r["title"] or "", r["description"] or "")
+        out_st, out_em = outreach_map.get(ck, ("NONE", ""))
         jobs_out.append({
             "job_id": r["job_id"],
-            "company": r["company"],
+            "company": comp,
             "title": r["title"],
             "url": r["url"],
             "score": r["score"] or 0,
             "status": r["status"],
+            "freshness": fresh_lbl,
+            "is_mnc": is_big_mnc(comp),
+            "strategy": kb_map.get(ck, "EXPLORE"),
+            "matched_skills": matched[:4],
+            "outreach_status": out_st,
+            "hr_email": out_em,
             "cover_letter": cover,
         })
     out_path = Path("data/extension_jobs.json")

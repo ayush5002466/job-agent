@@ -2,53 +2,188 @@
 try:
     __import__("pysqlite3")
     import sys
+
     sys.modules["sqlite3"] = sys.modules.pop("pysqlite3")
 except ImportError:
     pass
 
 import base64
-from datetime import datetime, timedelta
+import csv
+from datetime import datetime
+import html
+import io
 import json
 import os
 from pathlib import Path
 import re
+from urllib.parse import quote
 
 import requests
 import streamlit as st
 
+import cold_outreach
 from db import DB, get_db
-from job_utils import analyze_skill_match, fix_mojibake, is_big_mnc as is_mnc_company, load_profile
+from job_utils import (
+    analyze_skill_match,
+    extract_job_age_days,
+    fix_mojibake,
+    is_big_mnc as is_mnc_company,
+    is_job_expired,
+    load_profile,
+)
 
 GITHUB_REPO = os.getenv("GITHUB_REPO", "ayush5002466/job-agent")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 REMOTE_DB_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data/applications.db"
 REMOTE_OVERRIDES_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data/manual_overrides.json"
+REMOTE_CONTACTS_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data/manual_cold_contacts.json"
 OVERRIDES_PATH = Path("data/manual_overrides.json")
+CONTACTS_PATH = Path("data/manual_cold_contacts.json")
+GSHEET_URL = "https://docs.google.com/spreadsheets/d/1l-_oPYkww68l_Gookk0rC1Do472LA5dFzJZCenYPUPY/edit"
+
+st.set_page_config(page_title="CareerOS — AI Job Command Hub", page_icon="⚡", layout="wide")
 
 
-def _load_overrides() -> dict[str, str]:
-    try:
-        if OVERRIDES_PATH.exists():
-            data = json.loads(OVERRIDES_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-    except Exception:
-        pass
-    return {}
+def _inject_theme_css() -> None:
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap');
 
+        html, body, [class*="css"] {
+            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+        }
+        code, pre, .co-mono {
+            font-family: 'JetBrains Mono', monospace !important;
+        }
+        .stApp {
+            background: radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.08) 0%, transparent 40%),
+                        radial-gradient(circle at 88% 4%, rgba(99, 102, 241, 0.10) 0%, transparent 42%),
+                        #070b14;
+        }
+        .block-container {
+            padding-top: 1.25rem;
+            padding-bottom: 3rem;
+            max-width: 1280px;
+        }
+        .co-hero {
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.92) 0%, rgba(17, 24, 39, 0.85) 100%);
+            border: 1px solid rgba(56, 189, 248, 0.22);
+            border-radius: 16px;
+            padding: 18px 22px;
+            margin-bottom: 14px;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+        }
+        .co-hero-title {
+            font-size: 1.55rem;
+            font-weight: 800;
+            letter-spacing: -0.02em;
+            background: linear-gradient(90deg, #f8fafc 0%, #38bdf8 55%, #818cf8 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin: 0;
+        }
+        .co-hero-sub {
+            color: #94a3b8;
+            font-size: 0.86rem;
+            margin-top: 4px;
+        }
+        .co-kpi {
+            background: rgba(15, 23, 42, 0.78);
+            border: 1px solid rgba(148, 163, 184, 0.15);
+            border-radius: 14px;
+            padding: 14px 16px;
+            transition: border-color 0.18s ease;
+        }
+        .co-kpi:hover {
+            border-color: rgba(56, 189, 248, 0.4);
+        }
+        .co-kpi-lbl {
+            color: #94a3b8;
+            font-size: 0.76rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        .co-kpi-val {
+            color: #f8fafc;
+            font-size: 1.75rem;
+            font-weight: 800;
+            line-height: 1.15;
+            margin: 4px 0 2px;
+        }
+        .co-kpi-sub {
+            color: #64748b;
+            font-size: 0.76rem;
+        }
+        .co-brief {
+            background: linear-gradient(120deg, rgba(79, 70, 229, 0.16), rgba(6, 182, 212, 0.10));
+            border: 1px solid rgba(129, 140, 248, 0.35);
+            border-left: 4px solid #38bdf8;
+            border-radius: 12px;
+            padding: 12px 16px;
+            margin: 10px 0 14px;
+            color: #e2e8f0;
+            font-size: 0.9rem;
+            line-height: 1.45;
+        }
+        .co-alert-human {
+            background: linear-gradient(120deg, rgba(16, 185, 129, 0.16), rgba(6, 95, 70, 0.18));
+            border: 1px solid rgba(16, 185, 129, 0.45);
+            border-left: 4px solid #10b981;
+            border-radius: 12px;
+            padding: 12px 16px;
+            margin: 8px 0 14px;
+            color: #ecfdf5;
+            font-size: 0.88rem;
+        }
+        .co-pill-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin: 6px 0 10px;
+            align-items: center;
+        }
+        .co-pill {
+            display: inline-block;
+            padding: 3px 9px;
+            border-radius: 9999px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+            border: 1px solid transparent;
+        }
+        .co-pill-fire { background: rgba(249, 115, 22, 0.16); color: #fdba74; border-color: rgba(249, 115, 22, 0.42); }
+        .co-pill-mnc  { background: rgba(99, 102, 241, 0.18); color: #c7d2fe; border-color: rgba(99, 102, 241, 0.45); }
+        .co-pill-cyan { background: rgba(6, 182, 212, 0.16); color: #a5f3fc; border-color: rgba(6, 182, 212, 0.38); }
+        .co-pill-ok   { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.40); }
+        .co-pill-warn { background: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(244, 63, 94, 0.40); }
+        .co-pill-muted{ background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.24); }
 
-@st.cache_data(ttl=30, show_spinner=False)
-def fetch_remote_overrides(url: str) -> dict[str, str]:
-    """Fetch shared manual status overrides (submitted/rejected across devices) from GitHub."""
-    try:
-        resp = requests.get(f"{url}?t={int(datetime.now().timestamp())}", timeout=8)
-        if resp.status_code == 200:
-            data = resp.json()
-            if isinstance(data, dict):
-                return {str(k): str(v) for k, v in data.items() if v in ("SUBMITTED", "REJECTED")}
-    except Exception:
-        pass
-    return {}
+        div[data-testid="stExpander"] {
+            background: rgba(15, 23, 42, 0.72);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            border-radius: 12px;
+            margin-bottom: 8px;
+        }
+        div[data-testid="stRadio"] > div {
+            background: rgba(15, 23, 42, 0.85);
+            border: 1px solid rgba(148, 163, 184, 0.18);
+            border-radius: 12px;
+            padding: 6px 10px;
+            gap: 8px;
+        }
+        .co-box {
+            background: rgba(15, 23, 42, 0.62);
+            border: 1px solid rgba(148, 163, 184, 0.15);
+            border-radius: 12px;
+            padding: 12px 14px;
+            margin-bottom: 10px;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def _get_github_token() -> str:
@@ -61,27 +196,66 @@ def _get_github_token() -> str:
     return tok
 
 
-def _push_overrides_to_github(job_id: str, new_status: str, local_overrides: dict[str, str]) -> bool:
+def _load_json_file(path: Path, default):
+    try:
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return default
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_remote_overrides(url: str) -> dict[str, str]:
+    try:
+        resp = requests.get(f"{url}?t={int(datetime.now().timestamp())}", timeout=8)
+        if resp.status_code == 200 and isinstance(resp.json(), dict):
+            return {str(k): str(v) for k, v in resp.json().items() if v in ("SUBMITTED", "REJECTED")}
+    except Exception:
+        pass
+    return {}
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_remote_contacts(url: str) -> list[dict]:
+    try:
+        resp = requests.get(f"{url}?t={int(datetime.now().timestamp())}", timeout=8)
+        if resp.status_code == 200 and isinstance(resp.json(), list):
+            return [x for x in resp.json() if isinstance(x, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def _push_json_to_github(repo_path: str, data_obj, commit_msg: str) -> bool:
     token = _get_github_token()
     if not token:
         return False
-    api_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/data/manual_overrides.json"
+    api_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{repo_path}"
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     try:
         sha = None
-        remote_data: dict[str, str] = {}
+        existing = None
         r_get = requests.get(f"{api_url}?ref={GITHUB_BRANCH}", headers=headers, timeout=8)
         if r_get.status_code == 200:
             info = r_get.json()
             sha = info.get("sha")
             raw_b64 = info.get("content", "")
             if raw_b64:
-                decoded = json.loads(base64.b64decode(raw_b64).decode("utf-8"))
-                if isinstance(decoded, dict):
-                    remote_data = decoded
-        merged = {**remote_data, **local_overrides, job_id: new_status}
+                existing = json.loads(base64.b64decode(raw_b64).decode("utf-8"))
+        if isinstance(data_obj, dict) and isinstance(existing, dict):
+            merged = {**existing, **data_obj}
+        elif isinstance(data_obj, list) and isinstance(existing, list):
+            seen = {str(x.get("email", "")).lower(): x for x in existing if isinstance(x, dict)}
+            for x in data_obj:
+                if isinstance(x, dict) and x.get("email"):
+                    seen[str(x["email"]).lower()] = x
+            merged = list(seen.values())
+        else:
+            merged = data_obj
+
         content_b64 = base64.b64encode(json.dumps(merged, indent=2).encode("utf-8")).decode("ascii")
-        payload = {"message": f"chore: sync {job_id} -> {new_status} [skip ci]", "content": content_b64, "branch": GITHUB_BRANCH}
+        payload = {"message": f"{commit_msg} [skip ci]", "content": content_b64, "branch": GITHUB_BRANCH}
         if sha:
             payload["sha"] = sha
         r_put = requests.put(api_url, headers=headers, json=payload, timeout=10)
@@ -92,7 +266,8 @@ def _push_overrides_to_github(job_id: str, new_status: str, local_overrides: dic
 
 def _save_manual_status(job_id: str, new_status: str) -> None:
     remote = fetch_remote_overrides(REMOTE_OVERRIDES_URL)
-    overrides = {**remote, **_load_overrides(), job_id: new_status}
+    local = _load_json_file(OVERRIDES_PATH, {})
+    overrides = {**remote, **(local if isinstance(local, dict) else {}), job_id: new_status}
     OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
     OVERRIDES_PATH.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
     con = get_db()
@@ -101,18 +276,58 @@ def _save_manual_status(job_id: str, new_status: str) -> None:
         (new_status, job_id),
     )
     con.commit()
-    pushed = _push_overrides_to_github(job_id, new_status, overrides)
+    pushed = _push_json_to_github("data/manual_overrides.json", overrides, f"chore: sync {job_id} -> {new_status}")
     fetch_remote_overrides.clear()
     if not pushed and not _get_github_token():
         st.session_state["sync_warn"] = (
-            "Saved on this device only — add `GITHUB_TOKEN` in Streamlit Secrets (or Extension Sync Token) to sync between Phone & Laptop."
+            "Saved on this device — add `GITHUB_TOKEN` in Streamlit Secrets to sync changes across Phone & Laptop."
         )
+
+
+def _queue_manual_contact(email: str, company: str, role_focus: str, source_url: str = "") -> tuple[bool, str]:
+    em = (email or "").strip().lower()
+    if not cold_outreach._is_valid_hr_email(em, require_hr_keyword=False):
+        return False, "Invalid or blocked/regional email format."
+    domain = em.split("@", 1)[1]
+    comp = fix_mojibake(company or domain.split(".")[0].title()).strip()
+    if not cold_outreach._is_relevant_cold_company(comp, domain):
+        return False, "Company blocked by non-tech / staffing safety filter."
+
+    con = get_db()
+    cold_outreach._ensure_tables(con)
+    exists = con.execute("SELECT status FROM cold_emails WHERE email=? LIMIT 1", (em,)).fetchone()
+    if exists:
+        return False, f"{em} is already in Outreach ({exists['status']})."
+
+    con.execute(
+        """INSERT OR IGNORE INTO cold_emails (email, company, domain, role_focus, source, source_url, status)
+           VALUES (?, ?, ?, ?, 'Manual Hiring Manager / Referral', ?, 'QUEUED')""",
+        (em, comp, domain, (role_focus or "Hiring Manager / Warm Referral")[:160], source_url[:300]),
+    )
+    con.commit()
+
+    remote = fetch_remote_contacts(REMOTE_CONTACTS_URL)
+    local = _load_json_file(CONTACTS_PATH, [])
+    by_email = {str(x.get("email", "")).lower(): x for x in (remote + (local if isinstance(local, list) else [])) if isinstance(x, dict)}
+    by_email[em] = {
+        "email": em,
+        "company": comp,
+        "role_focus": role_focus or "Hiring Manager / Warm Referral",
+        "source": "Manual Hiring Manager / Referral",
+        "source_url": source_url,
+    }
+    CONTACTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    contacts_list = list(by_email.values())
+    CONTACTS_PATH.write_text(json.dumps(contacts_list, indent=2), encoding="utf-8")
+    _push_json_to_github("data/manual_cold_contacts.json", contacts_list, f"chore: queue outreach contact {em}")
+    fetch_remote_contacts.clear()
+    return True, f"Queued {em} ({comp}) for Warm Referral 24×7 drip!"
 
 
 def _apply_overrides_to_db() -> None:
     remote = fetch_remote_overrides(REMOTE_OVERRIDES_URL)
-    local = _load_overrides()
-    overrides = {**remote, **local}
+    local = _load_json_file(OVERRIDES_PATH, {})
+    overrides = {**remote, **(local if isinstance(local, dict) else {})}
     if not overrides or not DB.exists():
         return
     if remote:
@@ -124,81 +339,119 @@ def _apply_overrides_to_db() -> None:
             con.execute("UPDATE applications SET status=? WHERE job_id=? AND status != ?", (st_val, jid, st_val))
     con.commit()
 
-st.set_page_config(page_title="Career Automation Hub", page_icon="⚡", layout="wide")
-
-st.markdown(
-    """
-    <style>
-    .block-container { padding-top: 1.6rem; padding-bottom: 2.5rem; max-width: 1220px; }
-    div[data-testid="stMetric"] {
-        background: rgba(30, 41, 59, 0.45);
-        border: 1px solid rgba(148, 163, 184, 0.18);
-        border-radius: 10px;
-        padding: 12px 16px;
-    }
-    div[data-testid="stExpander"] {
-        border: 1px solid rgba(148, 163, 184, 0.16);
-        border-radius: 10px;
-        margin-bottom: 6px;
-    }
-    button[data-baseweb="tab"] { font-weight: 600; font-size: 14px; }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
 
 @st.cache_data(ttl=300, show_spinner=False)
 def sync_remote_db(url: str) -> tuple[bool, str]:
-    """Download the latest SQLite database from GitHub Raw into data/applications.db."""
     try:
         resp = requests.get(url, timeout=15)
         if resp.status_code == 404:
-            return False, (
-                "No `data/applications.db` found on GitHub `main` yet. "
-                "Trigger the **Run Job Agent** GitHub Action once so it commits the database."
-            )
+            return False, "No `data/applications.db` on GitHub `main` yet."
         resp.raise_for_status()
         if not resp.content.startswith(b"SQLite format 3"):
-            return False, "Downloaded file is not a valid SQLite database."
-
+            return False, "Downloaded file is not a valid SQLite DB."
         DB.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = Path(f"{DB}.tmp")
         tmp_path.write_bytes(resp.content)
         tmp_path.replace(DB)
-        return True, f"Synced latest database from `{GITHUB_REPO}@{GITHUB_BRANCH}`."
+        return True, f"Synced `{GITHUB_REPO}@{GITHUB_BRANCH}`"
     except Exception as exc:
-        return False, f"Could not sync remote database (using local copy if present): {exc}"
+        return False, f"Using local DB ({exc})"
 
 
 @st.cache_data(ttl=30, show_spinner=False)
 def fetch_latest_run_status(repo: str) -> dict | None:
-    """Fetch the latest GitHub Actions workflow run status for the repo."""
     try:
         resp = requests.get(
             f"https://api.github.com/repos/{repo}/actions/runs?per_page=1",
-            headers={"Accept": "application/vnd.github+json", "User-Agent": "job-agent-dashboard"},
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "careeros-dashboard"},
             timeout=8,
         )
-        if resp.status_code != 200:
-            return None
-        runs = resp.json().get("workflow_runs", [])
-        return runs[0] if runs else None
+        if resp.status_code == 200:
+            runs = resp.json().get("workflow_runs", [])
+            return runs[0] if runs else None
     except Exception:
-        return None
+        pass
+    return None
 
 
-header_col, action_col = st.columns([4, 1])
-with header_col:
-    st.title("⚡ Career Automation Hub")
-    st.caption("Autonomous job discovery, tailored drafting, 24×7 HR outreach, and cross-device sync.")
-with action_col:
+def _norm_comp(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", fix_mojibake(name or "").lower()).strip() or "unknown"
+
+
+def _detect_platform(row) -> str:
+    url = (row["url"] or "").lower()
+    jid = (row["job_id"] or "").lower()
+    if "amazon.jobs" in url or jid.startswith("amz_"):
+        return "Amazon"
+    if "myworkdayjobs.com" in url or jid.startswith("wd_"):
+        return "Workday MNC"
+    if "oracle.com" in url or "oraclecloud.com" in url or jid.startswith("oracle_"):
+        return "Oracle"
+    if "atlassian.com" in url or "icims.com" in url or jid.startswith("atl_"):
+        return "Atlassian"
+    if "internshala.com" in url or jid.startswith("internshala_"):
+        return "Internshala"
+    if "unstop.com" in url or jid.startswith("unstop_"):
+        return "Unstop"
+    if "wellfound.com" in url or jid.startswith("wellfound_"):
+        return "Wellfound"
+    if "foundit.in" in url or "monster" in url or jid.startswith("foundit_"):
+        return "Foundit (Monster)"
+    if "cutshort.io" in url or jid.startswith("cutshort_"):
+        return "Cutshort"
+    if "freshersworld.com" in url or jid.startswith("freshersworld_"):
+        return "Freshersworld"
+    if "glassdoor." in url or jid.startswith("jobspy_glassdoor"):
+        return "Glassdoor"
+    if "linkedin.com" in url or "indeed.com" in url or jid.startswith("jobspy_"):
+        return "LinkedIn / Indeed"
+    if "jobicy.com" in url or jid.startswith("jobicy_"):
+        return "Jobicy"
+    if "smartrecruiters.com" in url or jid.startswith("sr_"):
+        return "SmartRecruiters"
+    if "greenhouse.io" in url or "stripe.com" in url or jid.startswith("gh_"):
+        return "Greenhouse"
+    if "ashbyhq.com" in url or jid.startswith("ashby_"):
+        return "Ashby"
+    if "lever.co" in url or jid.startswith("lever_"):
+        return "Lever"
+    return "Remote / Other"
+
+
+def _pills_html(items: list[tuple[str, str]]) -> str:
+    if not items:
+        return ""
+    spans = [f'<span class="co-pill {cls}">{html.escape(txt)}</span>' for cls, txt in items if txt]
+    return f'<div class="co-pill-row">{"".join(spans)}</div>'
+
+
+def _gmail_compose_url(to_email: str, subject: str, body: str) -> str:
+    return f"https://mail.google.com/mail/?view=cm&to={quote(to_email)}&su={quote(subject)}&body={quote(body)}"
+
+
+_inject_theme_css()
+
+# Top Command Header
+h_left, h_right = st.columns([4, 1])
+with h_left:
+    st.markdown(
+        """
+        <div class="co-hero">
+            <div class="co-hero-title">⚡ CareerOS · Autonomous Job & Referral Engine</div>
+            <div class="co-hero-sub">Connected First-24h Strike Discovery · Hybrid Model Intelligence · Warm Hiring-Manager Referrals · 7-Day Auto Follow-Ups · Cross-Device Extension Sync</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+with h_right:
     st.write("")
-    if st.button("🔄 Sync Latest", use_container_width=True):
+    if st.button("🔄 Sync Live DB", use_container_width=True):
         sync_remote_db.clear()
         fetch_remote_overrides.clear()
+        fetch_remote_contacts.clear()
         fetch_latest_run_status.clear()
         st.rerun()
+    st.link_button("📊 Live HR Sheet", GSHEET_URL, use_container_width=True)
 
 if not DB.exists():
     sync_remote_db.clear()
@@ -209,433 +462,557 @@ if st.session_state.get("sync_warn"):
     st.warning(st.session_state.pop("sync_warn"))
 
 latest_run = fetch_latest_run_status(GITHUB_REPO)
-status_parts = [f"{'🟢' if synced else '🟠'} {sync_msg}"]
+status_line = [f"{'🟢' if synced else '🟠'} {sync_msg}"]
 if latest_run:
-    run_status = latest_run.get("status")
-    run_number = latest_run.get("run_number", "")
-    conclusion = latest_run.get("conclusion")
-    run_url = latest_run.get("html_url", "")
-    updated_at = (latest_run.get("updated_at") or "").replace("T", " ").replace("Z", " UTC")
-    run_label = f"Run #{run_number}" if run_number else "Workflow"
-    if run_status in ("in_progress", "queued", "requested", "waiting"):
-        st.info(f"🟡 **{run_label}** is {run_status.replace('_', ' ')} — [Live Logs]({run_url})")
+    r_stat = latest_run.get("status")
+    r_num = latest_run.get("run_number", "")
+    r_conc = latest_run.get("conclusion")
+    r_url = latest_run.get("html_url", "")
+    r_time = (latest_run.get("updated_at") or "").replace("T", " ").replace("Z", " UTC")
+    label = f"Run #{r_num}" if r_num else "Workflow"
+    if r_stat in ("in_progress", "queued", "requested", "waiting"):
+        st.info(f"🟡 **{label}** is currently {r_stat.replace('_', ' ')} — [Watch Live Logs]({r_url})")
     else:
-        icon = "✅" if conclusion == "success" else "⚠️"
-        status_parts.append(f"{icon} [{run_label}]({run_url}) `{conclusion or run_status}` ({updated_at})")
-st.caption("  |  ".join(status_parts))
+        icon = "✅" if r_conc == "success" else "⚠️"
+        status_line.append(f"{icon} [{label}]({r_url}) `{r_conc or r_stat}` ({r_time})")
+st.caption("  ·  ".join(status_line))
 
 try:
     con = get_db()
+    profile = load_profile()
     rows = con.execute("SELECT * FROM applications ORDER BY updated_at DESC, id DESC").fetchall()
 
-    counts: dict[str, int] = {}
-    for row in rows:
-        status = row["status"] or "UNKNOWN"
-        counts[status] = counts.get(status, 0) + 1
-
-    def detect_platform(row) -> str:
-        url = (row["url"] or "").lower()
-        jid = (row["job_id"] or "").lower()
-        if "amazon.jobs" in url or jid.startswith("amz_"):
-            return "Amazon"
-        if "myworkdayjobs.com" in url or jid.startswith("wd_"):
-            return "Workday MNC"
-        if "oracle.com" in url or "oraclecloud.com" in url or jid.startswith("oracle_"):
-            return "Oracle"
-        if "atlassian.com" in url or "icims.com" in url or jid.startswith("atl_"):
-            return "Atlassian"
-        if "internshala.com" in url or jid.startswith("internshala_"):
-            return "Internshala"
-        if "unstop.com" in url or jid.startswith("unstop_"):
-            return "Unstop"
-        if "wellfound.com" in url or jid.startswith("wellfound_"):
-            return "Wellfound"
-        if "foundit.in" in url or "monster" in url or jid.startswith("foundit_"):
-            return "Foundit (Monster)"
-        if "cutshort.io" in url or jid.startswith("cutshort_"):
-            return "Cutshort"
-        if "freshersworld.com" in url or jid.startswith("freshersworld_"):
-            return "Freshersworld"
-        if "glassdoor." in url or jid.startswith("jobspy_glassdoor"):
-            return "Glassdoor"
-        if "linkedin.com" in url or "indeed.com" in url or jid.startswith("jobspy_"):
-            return "LinkedIn / Indeed"
-        if "weworkremotely.com" in url or jid.startswith("wwr_"):
-            return "WeWorkRemotely"
-        if "jobicy.com" in url or jid.startswith("jobicy_"):
-            return "Jobicy"
-        if "smartrecruiters.com" in url or jid.startswith("sr_"):
-            return "SmartRecruiters"
-        if "greenhouse.io" in url or "stripe.com" in url or jid.startswith("gh_"):
-            return "Greenhouse"
-        if "ashbyhq.com" in url or jid.startswith("ashby_"):
-            return "Ashby"
-        if "lever.co" in url or jid.startswith("lever_"):
-            return "Lever"
-        return "RemoteOK / Other"
-
-    def is_big_mnc(row) -> bool:
-        return is_mnc_company(row["company"] or "")
-
-    def extract_posted_tag(row) -> str:
-        desc = row["description"] or ""
-        m = re.search(r"\[Posted:\s*([^\]]+)\]", desc)
-        return m.group(1).strip() if m else ""
-
-    def is_fresh_posting(row) -> bool:
-        tag = extract_posted_tag(row).lower()
-        if tag:
-            if any(k in tag for k in ("today", "just posted", "yesterday", "1 day", "2 days", "3 days", "hours")):
-                return True
-            today = datetime.now().date()
-            for d in (today, today - timedelta(days=1), today - timedelta(days=2)):
-                if d.strftime("%Y-%m-%d") in tag or d.strftime("%B %-d, %Y").lower() in tag or d.strftime("%B %d, %Y").lower() in tag:
-                    return True
-        created = str(row["created_at"] or "")[:10]
-        today_str = datetime.now().strftime("%Y-%m-%d")
-        return created == today_str
-
-    review_jobs = [r for r in rows if r["status"] in ("DRAFTED", "AWAITING_APPROVAL")]
-    manual_jobs = [r for r in rows if r["status"] == "APPLY_ON_SITE"]
-    submitted_jobs = [r for r in rows if r["status"] == "SUBMITTED"]
-    captcha_jobs = [r for r in rows if r["status"] == "NEEDS_MANUAL_CAPTCHA"]
-    other_jobs = [
-        r for r in rows
-        if r["status"] not in ("DRAFTED", "AWAITING_APPROVAL", "APPLY_ON_SITE", "SUBMITTED")
-    ]
-
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Total Jobs", len(rows))
-    m2.metric("Ready for Review", len(review_jobs) + len(manual_jobs))
-    m3.metric("Submitted", len(submitted_jobs))
-    m4.metric("In Progress / Other", len(other_jobs))
-
-    active_mnc_count = sum(
-        1 for r in rows
-        if r["status"] in ("APPLY_ON_SITE", "AWAITING_APPROVAL", "DRAFTED", "NEEDS_MANUAL_CAPTCHA", "SUBMITTED")
-        and is_big_mnc(r)
-    )
-    profile = load_profile()
-    panel_left, panel_right = st.columns(2)
-    with panel_left:
-        with st.expander(f"📊 Pipeline & Big MNC Analytics ({active_mnc_count} Active MNC Roles)"):
-            a1, a2, a3 = st.columns(3)
-            with a1:
-                st.markdown("**Actionable Queues**")
-                st.write(f"- Ready to Apply: `{len(manual_jobs)}`")
-                st.write(f"- Auto-Queue: `{len(review_jobs)}`")
-                st.write(f"- CAPTCHA Needed: `{len(captcha_jobs)}`")
-                st.write(f"- Submitted: `{len(submitted_jobs)}`")
-            with a2:
-                st.markdown("**Top Submitted**")
-                sub_comp_counts: dict[str, int] = {}
-                for r in submitted_jobs:
-                    c = fix_mojibake(r["company"] or "Unknown")
-                    sub_comp_counts[c] = sub_comp_counts.get(c, 0) + 1
-                for c, n in sorted(sub_comp_counts.items(), key=lambda x: x[1], reverse=True)[:6]:
-                    st.write(f"- {c}: `{n}`")
-                if not sub_comp_counts:
-                    st.caption("No submissions yet.")
-            with a3:
-                st.markdown("**MNC Platforms**")
-                mnc_plat_counts: dict[str, int] = {}
-                for r in manual_jobs + review_jobs + captcha_jobs + submitted_jobs:
-                    if is_big_mnc(r):
-                        p = detect_platform(r)
-                        mnc_plat_counts[p] = mnc_plat_counts.get(p, 0) + 1
-                for p, n in sorted(mnc_plat_counts.items(), key=lambda x: x[1], reverse=True)[:6]:
-                    st.write(f"- {p}: `{n}`")
-                if not mnc_plat_counts:
-                    st.caption("Waiting for next sync.")
-
-    with panel_right:
-        with st.expander("📋 Profile & Resume Quick-Copy"):
-            resume_path = Path("Ayush_Saraswat_resume.pdf")
-            if resume_path.exists():
-                st.download_button(
-                    "📄 Download Ayush_Saraswat_resume.pdf",
-                    data=resume_path.read_bytes(),
-                    file_name="Ayush_Saraswat_resume.pdf",
-                    mime="application/pdf",
-                )
-            c1, c2 = st.columns(2)
-            links = profile.get("links") or {}
-            with c1:
-                st.caption("Contact")
-                st.code(profile.get("name", "Ayush Saraswat"), language=None)
-                st.code(profile.get("email", "ayushsaraswat861@gmail.com"), language=None)
-                st.code(profile.get("phone", "+919555171241"), language=None)
-            with c2:
-                st.caption("Education & Links")
-                st.code("PSIT, AKTU (B.Tech CSE AI, 2024–2028)", language=None)
-                st.code(links.get("github", "https://github.com/ayush5002466"), language=None)
-                st.code(links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/"), language=None)
-
     try:
-        cold_rows = con.execute("SELECT * FROM cold_emails ORDER BY CASE status WHEN 'SENT' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, COALESCE(sent_at, created_at) DESC, id DESC").fetchall()
+        cold_rows = con.execute(
+            "SELECT * FROM cold_emails ORDER BY CASE status WHEN 'SENT' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, COALESCE(sent_at, created_at) DESC, id DESC"
+        ).fetchall()
     except Exception:
         cold_rows = []
-    cold_sent_count = sum(1 for r in cold_rows if r["status"] == "SENT")
-    cold_queued_count = sum(1 for r in cold_rows if r["status"] == "QUEUED")
 
     try:
         kb_companies = con.execute("SELECT * FROM company_knowledge ORDER BY confidence DESC, total_jobs DESC").fetchall()
         kb_facts_count = con.execute("SELECT COUNT(*) FROM knowledge_facts").fetchone()[0]
-        kb_decisions = con.execute("SELECT * FROM decision_log ORDER BY id DESC LIMIT 120").fetchall()
+        kb_decisions = con.execute("SELECT * FROM decision_log ORDER BY id DESC LIMIT 150").fetchall()
+        strat_row = con.execute(
+            "SELECT reasoning FROM decision_log WHERE decision='STRATEGIC_PLAN' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
     except Exception:
         kb_companies = []
         kb_facts_count = 0
         kb_decisions = []
+        strat_row = None
 
-    tab_manual, tab_cold, tab_kb, tab_review, tab_submitted, tab_captcha, tab_all = st.tabs([
-        f"🔗 Apply Yourself ({len(manual_jobs)})",
-        f"📧 Cold Outreach ({cold_sent_count} Sent / {cold_queued_count} Queued)",
-        f"🧠 Knowledge Base ({len(kb_companies)})",
-        f"🤖 Auto-Apply Queue ({len(review_jobs)})",
-        f"✅ Submitted ({len(submitted_jobs)})",
-        f"🛑 Needs CAPTCHA ({len(captcha_jobs)})",
-        f"📋 All Jobs ({len(rows)})",
-    ])
+    # O(1) Cross-Connection Maps connecting Jobs <-> Outreach <-> Knowledge Brain
+    kb_by_comp = {_norm_comp(c["company_name"]): c for c in kb_companies if c["company_name"]}
+    cold_by_comp: dict[str, list] = {}
+    for cr in cold_rows:
+        ck = _norm_comp(cr["company"])
+        cold_by_comp.setdefault(ck, []).append(cr)
 
-    STATUS_LABELS = {
-        "APPLY_ON_SITE": "Ready to Apply",
-        "AWAITING_APPROVAL": "Auto-Queue",
-        "DRAFTED": "Drafted",
-        "SUBMITTED": "Submitted",
-        "NEEDS_MANUAL_CAPTCHA": "CAPTCHA Needed",
-        "REJECTED": "Filtered / Closed",
-    }
+    open_role_by_comp: dict[str, dict] = {}
+    job_age_cache: dict[str, int | None] = {}
+    manual_jobs, captcha_jobs, review_jobs, submitted_jobs = [], [], [], []
+    fresh_24h_active = []
 
-    def render_job_list(job_list, empty_message: str, key_prefix: str = "all", allow_actions: bool = False, max_items: int = 80) -> None:
-        if not job_list:
-            st.info(empty_message)
-            return
-        visible = job_list[:max_items]
-        if len(job_list) > max_items:
-            st.caption(f"Showing top {max_items} of {len(job_list)} entries — use filters above to narrow results.")
-        for j in visible:
-            score_label = f"{j['score']}/100" if j["score"] is not None else "N/A"
-            title = fix_mojibake(j["title"] or "")
-            company = fix_mojibake(j["company"] or "")
-            posted_tag = extract_posted_tag(j)
-            meta_parts = [detect_platform(j)]
-            if is_big_mnc(j):
-                meta_parts.append("MNC")
-            if posted_tag:
-                meta_parts.append(f"Posted: {posted_tag}")
-            elif is_fresh_posting(j):
-                meta_parts.append("Just Posted")
-            meta_parts.append(score_label)
-            header = f"{company} — {title}  |  {' · '.join(meta_parts)}"
-            human_status = STATUS_LABELS.get(j["status"] or "", j["status"] or "")
-            with st.expander(header):
-                st.markdown(f"**Status:** `{human_status}` | **Updated:** `{j['updated_at']}`")
+    for r in rows:
+        st_val = r["status"] or "UNKNOWN"
+        desc = r["description"] or ""
+        age = extract_job_age_days(desc, fallback_ts=r["created_at"])
+        job_age_cache[r["job_id"]] = age
+        expired = is_job_expired(desc, fallback_ts=r["created_at"], max_age_days=21)
+
+        if st_val == "APPLY_ON_SITE":
+            manual_jobs.append(r)
+        elif st_val == "NEEDS_MANUAL_CAPTCHA":
+            captcha_jobs.append(r)
+        elif st_val in ("AWAITING_APPROVAL", "DRAFTED"):
+            review_jobs.append(r)
+        elif st_val == "SUBMITTED":
+            submitted_jobs.append(r)
+
+        if st_val in ("APPLY_ON_SITE", "NEEDS_MANUAL_CAPTCHA", "AWAITING_APPROVAL", "DRAFTED") and not expired:
+            if age is not None and age <= 1 and (r["score"] or 0) >= 60:
+                fresh_24h_active.append(r)
+            ck = _norm_comp(r["company"])
+            cand_rank = (0 if (age is not None and age <= 1) else (age if age is not None else 9), -(r["score"] or 0))
+            prev = open_role_by_comp.get(ck)
+            if (r["score"] or 0) >= 60 and (prev is None or cand_rank < prev["_rank"]):
+                open_role_by_comp[ck] = {
+                    "_rank": cand_rank,
+                    "job_id": r["job_id"],
+                    "title": fix_mojibake(r["title"] or ""),
+                    "url": r["url"] or "",
+                    "score": r["score"] or 0,
+                    "age_days": age,
+                    "status": st_val,
+                }
+
+    cold_sent_count = sum(1 for r in cold_rows if r["status"] == "SENT")
+    cold_queued_count = sum(1 for r in cold_rows if r["status"] == "QUEUED")
+    cold_followup_count = sum(1 for r in cold_rows if ("followup_sent_at" in r.keys() and r["followup_sent_at"]))
+    human_responsive = [c for c in kb_companies if c["strategy"] == "HUMAN_RESPONSIVE" or (c["hr_human_reply_count"] or 0) > 0]
+    active_mnc_count = sum(
+        1 for r in (manual_jobs + captcha_jobs + review_jobs)
+        if is_mnc_company(r["company"] or "")
+    )
+
+    # KPI Row
+    k1, k2, k3, k4 = st.columns(4)
+    k1.markdown(
+        f'<div class="co-kpi"><div class="co-kpi-lbl">🔥 First-24h Strike</div>'
+        f'<div class="co-kpi-val">{len(fresh_24h_active)}</div>'
+        f'<div class="co-kpi-sub">{active_mnc_count} active Big MNC roles</div></div>',
+        unsafe_allow_html=True,
+    )
+    k2.markdown(
+        f'<div class="co-kpi"><div class="co-kpi-lbl">🎯 Actionable Queue</div>'
+        f'<div class="co-kpi-val">{len(manual_jobs) + len(captcha_jobs) + len(review_jobs)}</div>'
+        f'<div class="co-kpi-sub">{len(manual_jobs)} Portal · {len(captcha_jobs)} CAPTCHA · {len(review_jobs)} Auto</div></div>',
+        unsafe_allow_html=True,
+    )
+    k3.markdown(
+        f'<div class="co-kpi"><div class="co-kpi-lbl">✉️ Referral & Outreach</div>'
+        f'<div class="co-kpi-val">{cold_sent_count} <span style="font-size:1rem;color:#38bdf8;">/ {cold_queued_count}q</span></div>'
+        f'<div class="co-kpi-sub">{cold_followup_count} 7-day follow-ups sent</div></div>',
+        unsafe_allow_html=True,
+    )
+    k4.markdown(
+        f'<div class="co-kpi"><div class="co-kpi-lbl">💬 Submitted & Replies</div>'
+        f'<div class="co-kpi-val">{len(submitted_jobs)} <span style="font-size:1rem;color:#10b981;">· {len(human_responsive)} replies</span></div>'
+        f'<div class="co-kpi-sub">{len(kb_companies)} companies profiled</div></div>',
+        unsafe_allow_html=True,
+    )
+
+    # Global Model Brief & Human Reply Alert
+    if strat_row and strat_row["reasoning"]:
+        st.markdown(
+            f'<div class="co-brief"><strong>🤖 Hybrid Model + Agent Brief:</strong> {html.escape(strat_row["reasoning"])}</div>',
+            unsafe_allow_html=True,
+        )
+    if human_responsive:
+        names = ", ".join(html.escape(c["company_name"] or "") for c in human_responsive[:5])
+        st.markdown(
+            f'<div class="co-alert-human">💬 <strong>Human Replies Learned ({len(human_responsive)}):</strong> {names} — Check your Gmail inbox and respond personally!</div>',
+            unsafe_allow_html=True,
+        )
+
+    # Unified Workspace Switcher
+    SECTION_OPTIONS = [
+        "⚡ Strike Hub",
+        f"🎯 Apply Studio ({len(manual_jobs) + len(captcha_jobs) + len(review_jobs)})",
+        f"✉️ Referral & Outreach ({cold_sent_count}s / {cold_queued_count}q)",
+        f"🧠 Knowledge Brain ({len(kb_companies)})",
+        "⚙️ Toolkit & Sync",
+    ]
+    active_section = st.radio("Workspace", SECTION_OPTIONS, horizontal=True, label_visibility="collapsed", key="careeros_nav")
+
+    def render_connected_job_card(j, key_prefix: str, allow_actions: bool = True) -> None:
+        title = fix_mojibake(j["title"] or "")
+        company = fix_mojibake(j["company"] or "")
+        ck = _norm_comp(company)
+        score_val = j["score"] if j["score"] is not None else 0
+        age = job_age_cache.get(j["job_id"])
+        kb = kb_by_comp.get(ck)
+        contacts = cold_by_comp.get(ck, [])
+        strat = kb["strategy"] if kb else "EXPLORE"
+        plat = _detect_platform(j)
+
+        pills = []
+        if age is not None and age <= 1:
+            pills.append(("co-pill-fire", "🔥 <24H STRIKE"))
+        elif age is not None and age <= 3:
+            pills.append(("co-pill-cyan", f"Fresh {age}d"))
+        elif age is not None:
+            pills.append(("co-pill-muted", f"{age}d ago"))
+        if is_mnc_company(company):
+            pills.append(("co-pill-mnc", "MNC"))
+        pills.append(("co-pill-muted", plat))
+        pills.append(("co-pill-ok" if score_val >= 85 else "co-pill-cyan", f"Score {score_val}"))
+        strat_cls = "co-pill-ok" if strat in ("AUTO_APPLY_FRIENDLY", "HUMAN_RESPONSIVE") else ("co-pill-warn" if strat in ("CAPTCHA_GATED", "AVOID_BOUNCE") else "co-pill-muted")
+        pills.append((strat_cls, strat))
+        if contacts:
+            top_c = contacts[0]
+            c_cls = "co-pill-ok" if top_c["status"] == "SENT" else ("co-pill-cyan" if top_c["status"] == "QUEUED" else "co-pill-warn")
+            pills.append((c_cls, f"✉️ {top_c['status']}: {top_c['email']}"))
+        else:
+            pills.append(("co-pill-muted", "No Referral Email Queued"))
+
+        header = f"{'🔥 ' if (age is not None and age <= 1) else ''}{company} — {title}  ({score_val}/100 · {plat})"
+        with st.expander(header):
+            st.markdown(_pills_html(pills), unsafe_allow_html=True)
+            left, right = st.columns([3, 2])
+            with left:
                 if j["rationale"]:
-                    st.markdown(f"**Rationale:** {j['rationale']}")
-                matched_skills, jd_extras = analyze_skill_match(title, j["description"] or "", profile)
-                if matched_skills:
-                    st.markdown(f"✅ **Matched Skills:** `{'`, `'.join(matched_skills)}`")
-                if jd_extras:
-                    st.markdown(f"📌 **JD Extra Keywords:** `{'`, `'.join(jd_extras)}`")
+                    st.caption(f"Model rationale: {j['rationale']}")
+                matched, extras = analyze_skill_match(title, j["description"] or "", profile)
+                if matched:
+                    st.markdown(f"✅ **Matched Resume Stack:** `{'`, `'.join(matched[:6])}`")
+                if extras:
+                    st.markdown(f"⚡ **JD Extra Keywords:** `{'`, `'.join(extras[:5])}`")
+
+                act_cols = st.columns(3 if allow_actions else 1)
                 if j["url"]:
-                    st.markdown(f"**URL:** [Open Job Posting]({j['url']})")
+                    act_cols[0].link_button("🚀 Open & Apply", j["url"], use_container_width=True)
                 if allow_actions:
-                    b1, b2 = st.columns(2)
-                    with b1:
-                        if st.button("✅ Mark Submitted", key=f"sub_{key_prefix}_{j['job_id']}", use_container_width=True):
-                            _save_manual_status(j["job_id"], "SUBMITTED")
-                            st.rerun()
-                    with b2:
-                        if st.button("🗑️ Closed / Remove", key=f"rej_{key_prefix}_{j['job_id']}", use_container_width=True):
-                            _save_manual_status(j["job_id"], "REJECTED")
-                            st.rerun()
-                st.divider()
-                st.write("### 📝 Drafted Answers")
+                    if act_cols[1].button("✅ Submitted", key=f"sub_{key_prefix}_{j['job_id']}", use_container_width=True):
+                        _save_manual_status(j["job_id"], "SUBMITTED")
+                        st.rerun()
+                    if act_cols[2].button("🗑️ Closed", key=f"rej_{key_prefix}_{j['job_id']}", use_container_width=True):
+                        _save_manual_status(j["job_id"], "REJECTED")
+                        st.rerun()
+
                 answers = json.loads(j["draft_answers"] or "[]")
-                if not answers:
-                    st.write("No answers drafted yet.")
+                if answers:
+                    with st.popover("📝 View / Copy Drafted Answers"):
+                        for a in answers:
+                            st.write(f"**{a.get('question', 'Cover Letter / Note')}**")
+                            st.code(a.get("answer", ""), language=None)
+
+            with right:
+                st.markdown('<div class="co-box">', unsafe_allow_html=True)
+                st.markdown("**🔗 Connected Outreach & Referral**")
+                if kb and kb["belief_summary"]:
+                    st.caption(f"🧠 {kb['belief_summary']}")
+                if contacts:
+                    for c in contacts[:2]:
+                        fu = f" · Follow-Up: `{c['followup_sent_at']}`" if ("followup_sent_at" in c.keys() and c["followup_sent_at"]) else ""
+                        st.markdown(f"- `{c['email']}` (**{c['status']}**{fu})")
                 else:
-                    for a in answers:
-                        ans_text = a.get("answer", "")
-                        st.write(f"**❓ {a.get('question', 'Question')}**")
-                        st.info(ans_text)
-                        if ans_text:
-                            st.code(ans_text, language=None)
+                    st.caption("Found a Hiring Manager / Founder / HR email for this company? Queue them directly:")
 
-    with tab_manual:
-        f_col1, f_col2, f_col3, f_col4 = st.columns([2, 1, 1, 1])
-        platforms = sorted({detect_platform(j) for j in manual_jobs})
-        with f_col1:
-            selected_platform = st.selectbox(
-                "Filter by Platform",
-                ["All Platforms"] + platforms,
-                key="manual_platform_filter",
+                em_input = st.text_input("HR / Hiring Manager Email", key=f"qem_{key_prefix}_{j['job_id']}", placeholder="hiring@company.com")
+                if st.button("📨 Queue Referral Drip", key=f"qbtn_{key_prefix}_{j['job_id']}", use_container_width=True):
+                    ok, msg = _queue_manual_contact(em_input, company, title, j["url"] or "")
+                    if ok:
+                        st.success(msg)
+                    else:
+                        st.error(msg)
+
+                ref_ctx = {"title": title, "url": j["url"] or "", "age_days": age, "matched_skills": matched}
+                r_subj, r_body = cold_outreach._fallback_cold_email(company, title, profile, referral_ctx=ref_ctx)
+                with st.popover("✉️ Copy Warm Referral Pitch"):
+                    st.code(f"Subject: {r_subj}\n\n{r_body}", language=None)
+                    if contacts:
+                        st.link_button("Open in Gmail", _gmail_compose_url(contacts[0]["email"], r_subj, r_body), use_container_width=True)
+                st.markdown("</div>", unsafe_allow_html=True)
+
+    # ================= 1. STRIKE HUB =================
+    if active_section.startswith("⚡"):
+        c_main, c_side = st.columns([3, 2])
+        with c_main:
+            st.subheader("🔥 Priority First-24h & High-Match Strike Queue")
+            strike_pool = sorted(
+                manual_jobs + captcha_jobs + review_jobs,
+                key=lambda r: (
+                    1 if (job_age_cache.get(r["job_id"]) is not None and job_age_cache[r["job_id"]] <= 1) else 0,
+                    1 if is_mnc_company(r["company"] or "") else 0,
+                    r["score"] or 0,
+                    r["id"],
+                ),
+                reverse=True,
             )
-        with f_col2:
-            sort_manual = st.selectbox(
-                "Sort by",
-                ["Newest / Fresh First", "Highest Score"],
-                key="manual_sort_mode",
+            seen_sk = set()
+            top_strike = []
+            for r in strike_pool:
+                desc = r["description"] or ""
+                if is_job_expired(desc, fallback_ts=r["created_at"], max_age_days=21):
+                    continue
+                k = (_norm_comp(r["company"] or ""), re.sub(r"\s+", " ", (r["title"] or "").lower()))
+                if k in seen_sk:
+                    continue
+                seen_sk.add(k)
+                top_strike.append(r)
+                if len(top_strike) >= 12:
+                    break
+            if not top_strike:
+                st.info("No active <21d roles yet — waiting for next discovery cycle.")
+            for j in top_strike:
+                render_connected_job_card(j, key_prefix="strike", allow_actions=True)
+
+        with c_side:
+            st.subheader("✉️ Live Outreach Pulse")
+            st.markdown(
+                f"""
+                <div class="co-box">
+                <strong>24×7 Cold + 1-Week Follow-Up Engine</strong><br/>
+                <span style="color:#94a3b8;font-size:0.84rem;">
+                • Safety pace: <b>2 emails/run · 10/day</b> (+ 1 single 7-day follow-up)<br/>
+                • MX verified + &lt;45d fresh threads + Warm Referral pitch when role is open<br/>
+                • Sent: <b>{cold_sent_count}</b> · Queued: <b>{cold_queued_count}</b> · 7d Follow-Ups: <b>{cold_followup_count}</b>
+                </span>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
-        with f_col3:
+            st.link_button("📊 Open Live HR Contacts Google Sheet", GSHEET_URL, use_container_width=True)
             st.write("")
-            only_mnc_manual = st.checkbox("Big MNCs only", value=False, key="manual_mnc_only")
-        with f_col4:
-            st.write("")
-            only_intern_manual = st.checkbox("Intern / New Grad only (Score ≥ 80)", value=True, key="manual_intern_only")
+            st.markdown("**Recent Outreach Activity**")
+            for cr in cold_rows[:6]:
+                ck = _norm_comp(cr["company"])
+                linked = open_role_by_comp.get(ck)
+                role_note = f" → linked to *{linked['title']}*" if linked else ""
+                badge = "🟢" if cr["status"] == "SENT" else ("🔵" if cr["status"] == "QUEUED" else "🔴")
+                st.caption(f"{badge} **{fix_mojibake(cr['company'] or '')}** (`{cr['email']}`) — `{cr['status']}`{role_note}")
 
-        def _manual_sort_key(r):
-            if sort_manual == "Newest / Fresh First":
-                return (1 if is_fresh_posting(r) else 0, 1 if is_big_mnc(r) else 0, r["id"], r["score"] or 0)
-            return (r["score"] or 0, 1 if is_fresh_posting(r) else 0, r["id"])
+            st.divider()
+            st.markdown("**Quick Resume & Extension**")
+            rp = Path("Ayush_Saraswat_resume.pdf")
+            if rp.exists():
+                st.download_button("📄 Download Resume PDF", data=rp.read_bytes(), file_name="Ayush_Saraswat_resume.pdf", mime="application/pdf", use_container_width=True)
 
-        raw_filtered_manual = sorted(
+    # ================= 2. APPLY STUDIO =================
+    elif active_section.startswith("🎯"):
+        stage = st.radio(
+            "Pipeline Stage",
             [
-                j for j in manual_jobs
-                if (selected_platform == "All Platforms" or detect_platform(j) == selected_platform)
-                and (not only_intern_manual or (j["score"] or 0) >= 80)
-                and (not only_mnc_manual or is_big_mnc(j))
+                f"Ready to Apply ({len(manual_jobs)})",
+                f"Needs CAPTCHA ({len(captcha_jobs)})",
+                f"Auto-Queue ({len(review_jobs)})",
+                f"Submitted ({len(submitted_jobs)})",
+                f"All Jobs ({len(rows)})",
             ],
-            key=_manual_sort_key,
-            reverse=True,
+            horizontal=True,
+            key="apply_stage",
         )
-        seen_manual_keys: set[tuple[str, str]] = set()
-        filtered_manual = []
-        for j in raw_filtered_manual:
-            k = (
-                fix_mojibake(j["company"] or "").strip().lower(),
-                re.sub(r"\s+", " ", fix_mojibake(j["title"] or "").strip().lower()),
+        if stage.startswith("Ready"):
+            pool = manual_jobs
+            allow_act = True
+        elif stage.startswith("Needs"):
+            pool = captcha_jobs
+            allow_act = True
+        elif stage.startswith("Auto"):
+            pool = review_jobs
+            allow_act = True
+        elif stage.startswith("Submitted"):
+            pool = submitted_jobs
+            allow_act = False
+        else:
+            pool = rows
+            allow_act = False
+
+        fc1, fc2, fc3, fc4, fc5 = st.columns([2, 1.4, 1.2, 1, 1])
+        with fc1:
+            q_search = st.text_input("Search company or role", placeholder="e.g. Mastercard, Backend, Intern", key="apply_search")
+        with fc2:
+            plats = sorted({_detect_platform(j) for j in pool})
+            sel_plat = st.selectbox("Platform", ["All Platforms"] + plats, key="apply_plat")
+        with fc3:
+            sort_mode = st.selectbox("Sort", ["First-24h Strike", "Highest Score", "Newest"], key="apply_sort")
+        with fc4:
+            st.write("")
+            only_mnc = st.checkbox("Big MNCs only", value=False, key="apply_mnc")
+        with fc5:
+            st.write("")
+            only_high = st.checkbox("Score ≥ 80", value=stage.startswith(("Ready", "Needs")), key="apply_high")
+
+        ql = q_search.strip().lower()
+        filtered = [
+            j for j in pool
+            if (not ql or ql in f"{j['company'] or ''} {j['title'] or ''}".lower())
+            and (sel_plat == "All Platforms" or _detect_platform(j) == sel_plat)
+            and (not only_mnc or is_mnc_company(j["company"] or ""))
+            and (not only_high or (j["score"] or 0) >= 80)
+        ]
+
+        def _studio_key(r):
+            age = job_age_cache.get(r["job_id"])
+            is_24 = 1 if (age is not None and age <= 1) else 0
+            if sort_mode == "First-24h Strike":
+                return (is_24, 1 if is_mnc_company(r["company"] or "") else 0, r["score"] or 0, r["id"])
+            if sort_mode == "Highest Score":
+                return (r["score"] or 0, is_24, r["id"])
+            return (r["id"], is_24, r["score"] or 0)
+
+        filtered.sort(key=_studio_key, reverse=True)
+        deduped = []
+        seen_dk = set()
+        for j in filtered:
+            dk = (_norm_comp(j["company"] or ""), re.sub(r"\s+", " ", (j["title"] or "").lower()))
+            if dk not in seen_dk:
+                seen_dk.add(dk)
+                deduped.append(j)
+
+        st.caption(f"Showing {min(80, len(deduped))} of {len(deduped)} deduplicated roles ({len(pool)} total in stage).")
+        if not deduped:
+            st.info("No jobs match these filters.")
+        for j in deduped[:80]:
+            render_connected_job_card(j, key_prefix="studio", allow_actions=allow_act)
+
+    # ================= 3. REFERRAL & OUTREACH =================
+    elif active_section.startswith("✉️"):
+        top_a, top_b = st.columns([3, 1])
+        with top_a:
+            with st.expander("➕ Add Hiring Manager / CEO / HR Email (Auto-Syncs & Enters Warm Referral Drip)"):
+                ac1, ac2, ac3 = st.columns([2, 1.5, 2])
+                new_em = ac1.text_input("Contact Email", placeholder="manager@company.com", key="add_cm_em")
+                new_co = ac2.text_input("Company", placeholder="Razorpay", key="add_cm_co")
+                new_ro = ac3.text_input("Role / Focus", placeholder="Backend Engineering Intern Referral", key="add_cm_ro")
+                if st.button("Add to Connected Outreach Queue", type="primary"):
+                    ok, msg = _queue_manual_contact(new_em, new_co, new_ro)
+                    if ok:
+                        st.success(msg)
+                    else:
+                        st.error(msg)
+        with top_b:
+            csv_buf = io.StringIO()
+            cw = csv.writer(csv_buf)
+            cw.writerow(["Company", "HR Email", "Domain", "Status", "Role Focus", "Source", "Sent At", "Followup Sent At"])
+            for r in cold_rows:
+                cw.writerow([
+                    r["company"], r["email"], r["domain"], r["status"],
+                    r["role_focus"], r["source"], r["sent_at"],
+                    r["followup_sent_at"] if "followup_sent_at" in r.keys() else "",
+                ])
+            st.download_button("⬇️ Download HR CSV", csv_buf.getvalue().encode("utf-8-sig"), "hr_emails.csv", "text/csv", use_container_width=True)
+            st.link_button("📊 Open Google Sheet", GSHEET_URL, use_container_width=True)
+
+        of1, of2 = st.columns([1.4, 2])
+        with of1:
+            c_filter = st.selectbox(
+                "Filter Contacts",
+                ["All", "QUEUED", "SENT", "7-Day Follow-Up Sent", "SKIPPED", "FAILED"],
+                key="outreach_status_sel",
             )
-            if k in seen_manual_keys:
+        with of2:
+            c_search = st.text_input("Search company or email", placeholder="e.g. Cloudflare, hiring@, ceo@", key="outreach_search")
+
+        cql = c_search.strip().lower()
+        filtered_cold = []
+        for r in cold_rows:
+            has_fu = bool("followup_sent_at" in r.keys() and r["followup_sent_at"])
+            if c_filter == "7-Day Follow-Up Sent" and not has_fu:
                 continue
-            seen_manual_keys.add(k)
-            filtered_manual.append(j)
-        st.caption(f"Showing {len(filtered_manual)} deduplicated jobs out of {len(manual_jobs)} total (uncheck `Score ≥ 80` to view all mid/general roles).")
-        render_job_list(
-            filtered_manual,
-            "No portal internships/jobs match this filter yet.",
-            key_prefix="manual",
-            allow_actions=True,
-        )
+            elif c_filter not in ("All", "7-Day Follow-Up Sent") and r["status"] != c_filter:
+                continue
+            if cql and cql not in f"{r['company'] or ''} {r['email'] or ''} {r['role_focus'] or ''}".lower():
+                continue
+            filtered_cold.append(r)
 
-    with tab_review:
-        render_job_list(
-            review_jobs,
-            "No CAPTCHA-free jobs in Auto-Apply Queue right now. All open Ramp/Cohere/ElevenLabs/Perplexity/Railway/incident.io matches (23) were auto-submitted; login/CAPTCHA-protected openings route to Apply Yourself and Needs CAPTCHA so the extension can 1-click fill them.",
-            key_prefix="review",
-            allow_actions=True,
-        )
-
-    with tab_submitted:
-        render_job_list(submitted_jobs, "No submitted applications yet.", key_prefix="submitted")
-
-    with tab_captcha:
-        c_col1, c_col2 = st.columns([2, 1])
-        captcha_companies = sorted({fix_mojibake(j["company"] or "") for j in captcha_jobs if j["company"]})
-        with c_col1:
-            selected_company = st.selectbox(
-                "Filter by Company",
-                ["All Companies"] + captcha_companies,
-                key="captcha_company_filter",
-            )
-        with c_col2:
-            st.write("")
-            only_intern_captcha = st.checkbox(
-                "Internships / New Grad only (Score ≥ 80)",
-                value=True,
-                key="captcha_intern_only",
-            )
-
-        filtered_captcha = sorted(
-            [
-                j for j in captcha_jobs
-                if (selected_company == "All Companies" or fix_mojibake(j["company"] or "") == selected_company)
-                and (not only_intern_captcha or (j["score"] or 0) >= 80)
-            ],
-            key=lambda r: (r["score"] or 0, r["id"]),
-            reverse=True,
-        )
-        st.caption(f"Showing {len(filtered_captcha)} of {len(captcha_jobs)} CAPTCHA-gated jobs. Open the link, attach your PDF, copy the answer, and solve the CAPTCHA.")
-        render_job_list(
-            filtered_captcha,
-            "No CAPTCHA-gated internships match this filter (uncheck the box above to see all roles).",
-            key_prefix="captcha",
-            allow_actions=True,
-        )
-
-    with tab_cold:
-        st.caption(
-            "24×7 Autonomous Cold Email Engine — discovers public HR/recruiting emails from MNC career pages, ATS job boards, active HN hiring posts (<45d), and job listings in your sector, verifies DNS MX records, drafts tailored emails with Ayush_Saraswat_resume.pdf attached, and sends safely via Gmail (max 2/run, 10/day)."
-        )
-        ce1, ce2, ce3, ce4 = st.columns(4)
-        ce1.metric("HR Emails Found", len(cold_rows))
-        ce2.metric("Sent (+ Resume PDF)", cold_sent_count)
-        ce3.metric("Queued (24×7 Drip)", cold_queued_count)
-        ce4.metric("Failed", sum(1 for r in cold_rows if r["status"] == "FAILED"))
-
-        cold_filter = st.selectbox("Filter Outreach Status", ["All", "SENT", "QUEUED", "FAILED"], key="cold_status_filter")
-        filtered_cold = [r for r in cold_rows if cold_filter == "All" or r["status"] == cold_filter]
-        if not filtered_cold:
-            st.info("No cold outreach contacts in this view yet — the next 10-minute workflow run will populate & start sending automatically.")
+        st.caption(f"Showing {min(100, len(filtered_cold))} of {len(filtered_cold)} contacts (24×7 Engine: max 2/run, 10/day + 1 polite follow-up after 7 days).")
         for r in filtered_cold[:100]:
-            mnc_badge = " [MNC]" if is_mnc_company(r["company"] or "") else ""
-            c_header = f"📧{mnc_badge} {fix_mojibake(r['company'] or '')} ({r['email']}) — {r['status']}"
-            with st.expander(c_header):
-                st.markdown(f"**HR Email:** `{r['email']}` | **Source:** `{r['source']}` | **Status:** `{r['status']}`")
-                if r["role_focus"]:
-                    st.markdown(f"**Sector / Role Focus:** {r['role_focus']}")
-                if r["source_url"]:
-                    st.markdown(f"**Found At:** [Source Link]({r['source_url']})")
+            comp = fix_mojibake(r["company"] or "")
+            ck = _norm_comp(comp)
+            linked_job = open_role_by_comp.get(ck)
+            kb = kb_by_comp.get(ck)
+            em = r["email"] or ""
+            is_exec = bool(re.search(r"\b(?:ceo|founder|cofounder|cto|hiring-manager|eng-hiring|leadership)\b", f"{em} {r['source'] or ''}", re.I))
+
+            pills = []
+            pills.append(("co-pill-mnc" if is_exec else "co-pill-muted", "👔 Leadership / HM" if is_exec else "📧 HR / Recruiting"))
+            st_cls = "co-pill-ok" if r["status"] == "SENT" else ("co-pill-cyan" if r["status"] == "QUEUED" else "co-pill-warn")
+            pills.append((st_cls, r["status"]))
+            if "followup_sent_at" in r.keys() and r["followup_sent_at"]:
+                pills.append(("co-pill-ok", f"🔁 7d Follow-Up Sent"))
+            if is_mnc_company(comp):
+                pills.append(("co-pill-mnc", "MNC"))
+            if linked_job:
+                f_lbl = "🔥 <24h Role" if (linked_job["age_days"] is not None and linked_job["age_days"] <= 1) else "Open Role"
+                pills.append(("co-pill-fire" if "<24h" in f_lbl else "co-pill-cyan", f"{f_lbl}: {linked_job['title'][:36]}"))
+            if kb:
+                pills.append(("co-pill-muted", kb["strategy"]))
+
+            with st.expander(f"{'👔' if is_exec else '📧'} {comp} ({em}) — {r['status']}"):
+                st.markdown(_pills_html(pills), unsafe_allow_html=True)
+                st.markdown(f"**Source:** `{r['source']}` · **Focus:** {r['role_focus'] or 'Software / Backend Engineering'}")
+                if linked_job and linked_job["url"]:
+                    st.markdown(f"🔗 **Connected Open Role:** [{linked_job['title']}]({linked_job['url']}) (Score `{linked_job['score']}`)")
                 if r["sent_at"]:
-                    fu_note = f" | **7-Day Follow-Up Sent:** `{r['followup_sent_at']}`" if ("followup_sent_at" in r.keys() and r["followup_sent_at"]) else ""
-                    st.markdown(f"**Sent At (UTC):** `{r['sent_at']}` (with `Ayush_Saraswat_resume.pdf` attached){fu_note}")
+                    st.markdown(f"✉️ **Sent (UTC):** `{r['sent_at']}` with `Ayush_Saraswat_resume.pdf`")
+                if "followup_sent_at" in r.keys() and r["followup_sent_at"]:
+                    st.markdown(f"🔁 **7-Day Follow-Up Sent (UTC):** `{r['followup_sent_at']}`")
                 if r["error_msg"]:
-                    st.warning(f"Error: {r['error_msg']}")
-                if r["subject"]:
-                    st.markdown(f"**Subject:** `{r['subject']}`")
-                if r["body"]:
-                    st.code(r["body"], language=None)
+                    st.warning(f"Note: {r['error_msg']}")
 
-    with tab_kb:
-        st.caption(
-            "Knowledge-Based Agent Memory & Reasoning — learns company ATS behavior, CAPTCHA walls, bounces, and Gmail replies automatically to guide routing and outreach decisions."
-        )
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Companies Profiled", len(kb_companies))
-        k2.metric("Stored Knowledge Facts", kb_facts_count)
-        k3.metric("Logged Decisions", len(kb_decisions))
-        k4.metric("Human Replies Learned", sum(1 for c in kb_companies if (c["hr_human_reply_count"] or 0) > 0))
+                preview_subj = r["subject"]
+                preview_body = r["body"]
+                if not preview_subj or not preview_body:
+                    preview_subj, preview_body = cold_outreach._fallback_cold_email(comp, r["role_focus"] or "", profile, referral_ctx=linked_job)
+                st.code(f"Subject: {preview_subj}\n\n{preview_body}", language=None)
+                st.link_button("📤 Open Prefilled in Gmail Now", _gmail_compose_url(em, preview_subj, preview_body))
 
-        kb_strategies = sorted({c["strategy"] for c in kb_companies if c["strategy"]})
-        sel_strat = st.selectbox("Filter Company Strategy", ["All Strategies"] + kb_strategies, key="kb_strat_filter")
-        filtered_kb = [c for c in kb_companies if sel_strat == "All Strategies" or c["strategy"] == sel_strat]
+    # ================= 4. KNOWLEDGE BRAIN =================
+    elif active_section.startswith("🧠"):
+        b1, b2 = st.columns(2)
+        with b1:
+            st.subheader("📊 Pipeline & Strategy Funnel")
+            strat_counts: dict[str, int] = {}
+            for c in kb_companies:
+                s = c["strategy"] or "EXPLORE"
+                strat_counts[s] = strat_counts.get(s, 0) + 1
+            for s, cnt in sorted(strat_counts.items(), key=lambda x: x[1], reverse=True):
+                st.write(f"- `{s}`: **{cnt}** companies")
+            st.caption(f"Stored Knowledge Facts: `{kb_facts_count}` · Logged Decisions: `{len(kb_decisions)}`")
+        with b2:
+            st.subheader("🏢 Top MNC Platform Distribution")
+            mnc_p: dict[str, int] = {}
+            for r in (manual_jobs + captcha_jobs + review_jobs + submitted_jobs):
+                if is_mnc_company(r["company"] or ""):
+                    p = _detect_platform(r)
+                    mnc_p[p] = mnc_p.get(p, 0) + 1
+            for p, cnt in sorted(mnc_p.items(), key=lambda x: x[1], reverse=True)[:8]:
+                st.write(f"- **{p}**: `{cnt}` roles")
 
-        st.subheader("Stored Company Beliefs")
-        if not filtered_kb:
-            st.info("Knowledge Base will populate on the next workflow run.")
-        for c in filtered_kb[:60]:
-            label = f"{c['company_name']} — {c['strategy']}  |  ATS: {c['ats_platform']} · Confidence: {int((c['confidence'] or 0) * 100)}%"
-            with st.expander(label):
+        st.divider()
+        strats = sorted({c["strategy"] for c in kb_companies if c["strategy"]})
+        sel_strat = st.selectbox("Filter Company Strategy", ["All Strategies"] + strats, key="kb_strat_pick")
+        shown_kb = [c for c in kb_companies if sel_strat == "All Strategies" or c["strategy"] == sel_strat]
+        st.subheader(f"Stored Company Beliefs ({len(shown_kb)})")
+        for c in shown_kb[:60]:
+            ck = _norm_comp(c["company_name"] or "")
+            linked = open_role_by_comp.get(ck)
+            conns = len(cold_by_comp.get(ck, []))
+            with st.expander(f"{c['company_name']} — {c['strategy']} · {c['ats_platform']} · {int((c['confidence'] or 0) * 100)}%"):
                 st.markdown(f"**Belief:** {c['belief_summary']}")
                 st.markdown(
                     f"**Jobs:** `{c['total_jobs']}` | **Submitted:** `{c['submitted_count']}` | "
                     f"**CAPTCHA:** `{c['captcha_count']}` | **HR Sent/Bounce/Human:** "
-                    f"`{c['hr_sent_count']}` / `{c['hr_bounce_count']}` / `{c['hr_human_reply_count']}`"
+                    f"`{c['hr_sent_count']}` / `{c['hr_bounce_count']}` / `{c['hr_human_reply_count']}` | "
+                    f"**Connected Contacts:** `{conns}`"
                 )
+                if linked and linked["url"]:
+                    st.markdown(f"🎯 **Freshest Open Role:** [{linked['title']}]({linked['url']})")
 
-        st.subheader("Recent Agent Reasoning & Decisions")
-        if not kb_decisions:
-            st.info("No reasoning traces logged yet.")
+        st.subheader("Recent Model + Agent Reasoning Traces")
         for d in kb_decisions[:40]:
             with st.expander(f"[{d['decision']}] {d['company'] or d['entity_id']} — Confidence {int((d['confidence'] or 0) * 100)}% ({d['created_at']})"):
                 st.markdown(f"**Reasoning:** {d['reasoning']}")
                 if d["facts_used"]:
                     st.caption(f"Facts used: {d['facts_used']}")
 
-    with tab_all:
-        if counts:
-            st.write("Status breakdown:", counts)
-        render_job_list(rows, "No jobs found in the database yet.")
+    # ================= 5. TOOLKIT & SYNC =================
+    else:
+        t1, t2 = st.columns(2)
+        with t1:
+            st.subheader("📄 Resume & Chrome Extension")
+            rp = Path("Ayush_Saraswat_resume.pdf")
+            if rp.exists():
+                st.download_button("📄 Download Ayush_Saraswat_resume.pdf", data=rp.read_bytes(), file_name="Ayush_Saraswat_resume.pdf", mime="application/pdf", use_container_width=True)
+            zp = Path("job-agent-extension.zip")
+            if zp.exists():
+                st.download_button("🧩 Download Chrome/Edge Extension (.zip)", data=zp.read_bytes(), file_name="job-agent-extension.zip", mime="application/zip", use_container_width=True)
+            st.link_button("📊 Open Live HR Contacts Google Sheet", GSHEET_URL, use_container_width=True)
+
+            st.subheader("🔁 Cross-Device Sync Health")
+            tok_ok = bool(_get_github_token())
+            st.write(f"- GitHub Sync Token (`GITHUB_TOKEN`): `{'Configured ✅' if tok_ok else 'Missing (Local only) ⚠️'}`")
+            ov_cnt = len(_load_json_file(OVERRIDES_PATH, {}))
+            mc_cnt = len(_load_json_file(CONTACTS_PATH, []))
+            st.write(f"- Manual Job Overrides cached: `{ov_cnt}`")
+            st.write(f"- Manual Referral Contacts cached: `{mc_cnt}`")
+
+        with t2:
+            st.subheader("🪪 Quick-Copy Profile")
+            links = profile.get("links") or {}
+            for lbl, val in [
+                ("Full Name", profile.get("name", "Ayush Saraswat")),
+                ("Email", profile.get("email", "ayushsaraswat861@gmail.com")),
+                ("Phone", profile.get("phone", "+919555171241")),
+                ("Education", "PSIT, AKTU — B.Tech CSE (AI), 2024–2028"),
+                ("GitHub", links.get("github", "https://github.com/ayush5002466")),
+                ("Portfolio", links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/")),
+            ]:
+                st.caption(lbl)
+                st.code(val, language=None)
 
 except Exception as e:
-    st.error(f"Error loading dashboard: {e}")
+    st.error(f"Error loading CareerOS dashboard: {e}")
