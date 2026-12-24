@@ -652,9 +652,15 @@ def ensure_pg_schema(con: CompatConnection) -> None:
 
 
 def get_pg_connection(dsn: str | None = None) -> CompatConnection:
-    url = dsn or get_database_url()
+    url = (dsn or get_database_url()).strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
     if not url:
         raise RuntimeError("DATABASE_URL is not configured.")
+    if not url.startswith("postgresql://") or "PASTE_YOUR_" in url or "USER:PASSWORD@HOST" in url:
+        raise ValueError(
+            "Invalid DATABASE_URL: replace placeholder text with your real Supabase/Neon URI starting with postgresql://"
+        )
     pool = _get_pool(url)
     con = CompatConnection(pool)
     ensure_pg_schema(con)
