@@ -1013,4 +1013,11 @@ if __name__ == "__main__":
         (run_status, int(new_total), int(new_24h), max(0, submitted_after - submitted_before), max(0, sent_after - sent_before), replies_learned, "; ".join(errors)[:400], run_id),
     )
     run_con.commit()
+    run_con.close()
+    try:
+        import db as _db_mod
+        if not _db_mod.using_postgres():
+            _db_mod.checkpoint_and_sanitize_sqlite()
+    except Exception as _san_exc:
+        print(f"⚠️ SQLite checkpoint warning: {_san_exc}")
     print(f"🏁 Done ({run_status}).")

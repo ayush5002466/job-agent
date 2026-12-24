@@ -13,16 +13,38 @@ from datetime import datetime, timezone
 import html
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import re
+import threading
 from urllib.parse import quote
 
 import requests
 import streamlit as st
 
 import cold_outreach
-from db import DB, get_db
+from db import (
+    DB,
+    checkpoint_and_sanitize_sqlite,
+    get_db,
+    remove_sqlite_sidecars,
+    reset_db_cache,
+    using_postgres,
+    verify_sqlite_file,
+)
+
+# Bridge Streamlit Secrets DATABASE_URL to environment once before opening shared connections
+try:
+    if not os.getenv("DATABASE_URL") and "DATABASE_URL" in st.secrets:
+        _sec_dsn = str(st.secrets["DATABASE_URL"] or "").strip()
+        if _sec_dsn:
+            os.environ["DATABASE_URL"] = _sec_dsn
+except Exception:
+    pass
+
+_dash_logger = logging.getLogger("careeros.dashboard")
+_DB_REPLACE_LOCK = threading.Lock()
 from job_utils import (
     analyze_skill_match,
     extract_job_age_days,
@@ -276,15 +298,18 @@ def _save_manual_status(job_id: str, new_status: str) -> None:
     OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
     OVERRIDES_PATH.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
     con = get_db()
-    con.execute(
-        "UPDATE applications SET status=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
-        (new_status, job_id),
-    )
-    con.execute(
-        "INSERT INTO application_events (job_id, stage, note, source) VALUES (?, ?, ?, 'dashboard')",
-        (job_id, new_status, f"Dashboard status update -> {new_status}"),
-    )
-    con.commit()
+    try:
+        con.execute(
+            "UPDATE applications SET status=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?",
+            (new_status, job_id),
+        )
+        con.execute(
+            "INSERT INTO application_events (job_id, stage, note, source) VALUES (?, ?, ?, 'dashboard')",
+            (job_id, new_status, f"Dashboard status update -> {new_status}"),
+        )
+        con.commit()
+    finally:
+        con.close()
     pushed = _push_json_to_github("data/manual_overrides.json", overrides, f"chore: sync {job_id} -> {new_status}")
     fetch_remote_overrides.clear()
     if not pushed and not _get_github_token():
@@ -303,27 +328,30 @@ def _queue_manual_contact(email: str, company: str, role_focus: str, source_url:
         return False, "Company blocked by non-tech / staffing safety filter."
 
     con = get_db()
-    cold_outreach._ensure_tables(con)
-    if cold_outreach._is_opted_out(con, em, domain):
-        return False, f"{em} or @{domain} is on the opt-out / suppression list."
-    exists = con.execute(
-        """SELECT email, status, delivery_status FROM cold_emails
-           WHERE email=? OR (domain=? AND status IN ('QUEUED', 'SENT', 'REPLIED'))
-           LIMIT 1""",
-        (em, domain),
-    ).fetchone()
-    if exists:
-        ds = exists["delivery_status"] or exists["status"]
-        return False, f"Duplicate blocked: {exists['email']} at @{domain} is already {ds}."
-    if not cold_outreach._domain_resolves(domain, con=con):
-        return False, f"Domain @{domain} has no active MX mail servers."
+    try:
+        cold_outreach._ensure_tables(con)
+        if cold_outreach._is_opted_out(con, em, domain):
+            return False, f"{em} or @{domain} is on the opt-out / suppression list."
+        exists = con.execute(
+            """SELECT email, status, delivery_status FROM cold_emails
+               WHERE email=? OR (domain=? AND status IN ('QUEUED', 'SENT', 'REPLIED'))
+               LIMIT 1""",
+            (em, domain),
+        ).fetchone()
+        if exists:
+            ds = exists["delivery_status"] or exists["status"]
+            return False, f"Duplicate blocked: {exists['email']} at @{domain} is already {ds}."
+        if not cold_outreach._domain_resolves(domain, con=con):
+            return False, f"Domain @{domain} has no active MX mail servers."
 
-    con.execute(
-        """INSERT OR IGNORE INTO cold_emails (email, company, domain, role_focus, source, source_url, status, delivery_status)
-           VALUES (?, ?, ?, ?, 'Manual Hiring Manager / Referral', ?, 'QUEUED', 'QUEUED')""",
-        (em, comp, domain, (role_focus or "Hiring Manager / Warm Referral")[:160], source_url[:300]),
-    )
-    con.commit()
+        con.execute(
+            """INSERT OR IGNORE INTO cold_emails (email, company, domain, role_focus, source, source_url, status, delivery_status)
+               VALUES (?, ?, ?, ?, 'Manual Hiring Manager / Referral', ?, 'QUEUED', 'QUEUED')""",
+            (em, comp, domain, (role_focus or "Hiring Manager / Warm Referral")[:160], source_url[:300]),
+        )
+        con.commit()
+    finally:
+        con.close()
 
     remote = fetch_remote_contacts(REMOTE_CONTACTS_URL)
     local = _load_json_file(CONTACTS_PATH, [])
@@ -348,42 +376,63 @@ def _apply_overrides_to_db() -> None:
     remote = fetch_remote_overrides(REMOTE_OVERRIDES_URL)
     local = _load_json_file(OVERRIDES_PATH, {})
     overrides = {**(remote if isinstance(remote, dict) else {}), **(local if isinstance(local, dict) else {})}
-    if not overrides or not DB.exists():
+    if not overrides:
+        return
+    if not using_postgres() and not DB.exists():
+        return
+    # Prevent Streamlit reruns from repeatedly applying identical override batches
+    ov_sig = str(hash(json.dumps(overrides, sort_keys=True)))
+    if st.session_state.get("_applied_overrides_sig") == ov_sig:
         return
     if remote:
         OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
         OVERRIDES_PATH.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
-    con = get_db()
-    allowed = {"SUBMITTED", "REJECTED", "NEEDS_MANUAL_CAPTCHA", "UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION", "APPLY_ON_SITE"}
-    protected = {"ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER"}
-    for jid, raw_val in overrides.items():
-        if isinstance(raw_val, dict):
-            st_val = str(raw_val.get("status") or "").strip().upper()
-            source = str(raw_val.get("source") or "sync")[:40]
-            note = str(raw_val.get("note") or "")[:200]
-        else:
-            st_val = str(raw_val or "").strip().upper()
-            source = "sync"
-            note = ""
-        if st_val not in allowed:
-            continue
-        row = con.execute("SELECT status FROM applications WHERE job_id=?", (jid,)).fetchone()
-        if not row or row["status"] == st_val:
-            continue
-        if row["status"] in protected:
-            continue
-        if row["status"] == "SUBMITTED" and st_val in ("NEEDS_MANUAL_CAPTCHA", "UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION", "APPLY_ON_SITE"):
-            continue
-        con.execute("UPDATE applications SET status=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (st_val, jid))
-        con.execute(
-            "INSERT INTO application_events (job_id, stage, note, source) VALUES (?, ?, ?, ?)",
-            (jid, st_val, note or f"Applied override -> {st_val}", source),
-        )
-    con.commit()
+
+    con = None
+    try:
+        con = get_db()
+        allowed = {"SUBMITTED", "REJECTED", "NEEDS_MANUAL_CAPTCHA", "UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION", "APPLY_ON_SITE"}
+        protected = {"ACKNOWLEDGED", "ASSESSMENT", "INTERVIEW", "OFFER"}
+        for jid, raw_val in overrides.items():
+            if isinstance(raw_val, dict):
+                st_val = str(raw_val.get("status") or "").strip().upper()
+                source = str(raw_val.get("source") or "sync")[:40]
+                note = str(raw_val.get("note") or "")[:200]
+            else:
+                st_val = str(raw_val or "").strip().upper()
+                source = "sync"
+                note = ""
+            if st_val not in allowed:
+                continue
+            row = con.execute("SELECT status FROM applications WHERE job_id=?", (jid,)).fetchone()
+            if not row or row["status"] == st_val:
+                continue
+            if row["status"] in protected:
+                continue
+            if row["status"] == "SUBMITTED" and st_val in ("NEEDS_MANUAL_CAPTCHA", "UNSUPPORTED_FORM", "NEEDS_MANUAL_ACTION", "APPLY_ON_SITE"):
+                continue
+            con.execute("UPDATE applications SET status=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?", (st_val, jid))
+            con.execute(
+                "INSERT INTO application_events (job_id, stage, note, source) VALUES (?, ?, ?, ?)",
+                (jid, st_val, note or f"Applied override -> {st_val}", source),
+            )
+        con.commit()
+        st.session_state["_applied_overrides_sig"] = ov_sig
+    except Exception as exc:
+        _dash_logger.error("Failed applying overrides to DB (%s): %s", type(exc).__name__, exc, exc_info=True)
+        raise
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
 
 
 @st.cache_data(ttl=300, show_spinner=False)
 def sync_remote_db(url: str) -> tuple[bool, str]:
+    if using_postgres():
+        return True, "Shared PostgreSQL connected"
     try:
         resp = requests.get(url, timeout=15)
         if resp.status_code == 404:
@@ -392,12 +441,26 @@ def sync_remote_db(url: str) -> tuple[bool, str]:
         if not resp.content.startswith(b"SQLite format 3"):
             return False, "Downloaded file is not a valid SQLite DB."
         DB.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = Path(f"{DB}.tmp")
-        tmp_path.write_bytes(resp.content)
-        tmp_path.replace(DB)
+        with _DB_REPLACE_LOCK:
+            tmp_path = Path(f"{DB}.tmp")
+            tmp_path.write_bytes(resp.content)
+            # Sanitize WAL headers & verify PRAGMA integrity_check BEFORE replacing live DB
+            ok_san, msg_san = checkpoint_and_sanitize_sqlite(tmp_path)
+            if not ok_san:
+                _dash_logger.error("Downloaded SQLite DB failed integrity check (%s); preserving existing DB.", msg_san)
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                return False, f"Remote DB integrity check failed ({msg_san}); preserved local DB."
+            remove_sqlite_sidecars(DB)
+            tmp_path.replace(DB)
+            remove_sqlite_sidecars(DB)
+            reset_db_cache()
         return True, f"Synced `{GITHUB_REPO}@{GITHUB_BRANCH}`"
     except Exception as exc:
-        return False, f"Using local DB ({exc})"
+        _dash_logger.warning("Remote SQLite sync fallback (%s): %s", type(exc).__name__, exc)
+        return False, f"Using local DB ({type(exc).__name__}: {exc})"
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -495,11 +558,15 @@ with h_right:
         st.rerun()
     st.link_button("📊 Live HR Sheet", GSHEET_URL, use_container_width=True)
 
-if not DB.exists():
+if not using_postgres() and not DB.exists():
     sync_remote_db.clear()
 
 synced, sync_msg = sync_remote_db(REMOTE_DB_URL)
-_apply_overrides_to_db()
+try:
+    _apply_overrides_to_db()
+except Exception as ov_exc:
+    _dash_logger.error("Dashboard override sync error (%s): %s", type(ov_exc).__name__, ov_exc, exc_info=True)
+    st.warning(f"Database override sync warning ({type(ov_exc).__name__}): {ov_exc}")
 if st.session_state.get("sync_warn"):
     st.warning(st.session_state.pop("sync_warn"))
 
@@ -519,6 +586,7 @@ if latest_run:
         status_line.append(f"{icon} [{label}]({r_url}) `{r_conc or r_stat}` ({r_time})")
 st.caption("  ·  ".join(status_line))
 
+con = None
 try:
     con = get_db()
     profile = load_profile()
@@ -1332,4 +1400,11 @@ try:
                 st.code(val, language=None)
 
 except Exception as e:
-    st.error(f"Error loading CareerOS dashboard: {e}")
+    _dash_logger.error("CareerOS dashboard DB error (%s): %s", type(e).__name__, e, exc_info=True)
+    st.error(f"Error loading CareerOS dashboard ({type(e).__name__}): {e}")
+finally:
+    if con is not None:
+        try:
+            con.close()
+        except Exception:
+            pass

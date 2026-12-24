@@ -1,7 +1,45 @@
-import sqlite3
+"""CareerOS unified database layer: hardened SQLite + optional shared PostgreSQL (Supabase/Neon)."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import logging
+import os
 from pathlib import Path
+import random
+import sqlite3
+import threading
+import time
+
+logger = logging.getLogger("careeros.db")
 
 DB = Path("data/applications.db")
+
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_SIGNATURES: set[tuple[str, int]] = set()
+
+ALL_TABLES = (
+    "applications",
+    "cold_emails",
+    "cold_scanned_domains",
+    "company_knowledge",
+    "knowledge_facts",
+    "decision_log",
+    "application_events",
+    "integration_health",
+    "agent_runs",
+    "email_optouts",
+    "gmail_responses",
+    "email_domains",
+    "sender_account_health",
+    "email_delivery_logs",
+    "gmail_checkpoints",
+    "mnc_companies",
+    "referrals",
+    "source_registry",
+    "psu_opportunities",
+    "answer_memory",
+    "notified_jobs",
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS applications (
@@ -43,6 +81,11 @@ CREATE TABLE IF NOT EXISTS cold_emails (
     last_error_code TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_cold_status ON cold_emails(status);
+
+CREATE TABLE IF NOT EXISTS cold_scanned_domains (
+    domain TEXT PRIMARY KEY,
+    checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE IF NOT EXISTS company_knowledge (
     company_key TEXT PRIMARY KEY,
@@ -283,18 +326,92 @@ CREATE TABLE IF NOT EXISTS answer_memory (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_answer_mem_field ON answer_memory(canonical_field);
+
+CREATE TABLE IF NOT EXISTS notified_jobs (
+    job_id TEXT PRIMARY KEY,
+    notified_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 """
 
-def get_db():
-    DB.parent.mkdir(exist_ok=True)
-    con = sqlite3.connect(DB, timeout=30.0)
-    con.row_factory = sqlite3.Row
+
+def using_postgres() -> bool:
+    """Return True when DATABASE_URL is configured for shared PostgreSQL."""
+    return bool(os.getenv("DATABASE_URL", "").strip())
+
+
+def reset_db_cache() -> None:
+    """Clear idempotent schema initialization cache (used after DB file replacement or tests)."""
+    with _INIT_LOCK:
+        _INITIALIZED_SIGNATURES.clear()
     try:
-        con.execute("PRAGMA busy_timeout = 30000;")
-        con.execute("PRAGMA journal_mode = WAL;")
-    except sqlite3.OperationalError:
+        import db_postgres
+        db_postgres.reset_pg_cache()
+    except Exception:
         pass
+
+
+def remove_sqlite_sidecars(db_path: Path | None = None) -> None:
+    """Delete orphan -wal/-shm/-journal files safely when replacing a single-file SQLite DB."""
+    target = Path(db_path or DB)
+    for ext in ("-wal", "-shm", "-journal"):
+        side = Path(f"{target}{ext}")
+        if side.exists():
+            try:
+                side.unlink()
+            except OSError as exc:
+                logger.warning("Could not remove SQLite sidecar %s: %s", side, exc)
+
+
+def verify_sqlite_file(path: Path) -> tuple[bool, str]:
+    """Run PRAGMA integrity_check on a SQLite file without modifying its contents."""
+    try:
+        con = sqlite3.connect(str(path), timeout=5.0)
+        try:
+            res = con.execute("PRAGMA integrity_check;").fetchall()
+            ok = res == [("ok",)]
+            return ok, "ok" if ok else str(res[:3])
+        finally:
+            con.close()
+    except sqlite3.DatabaseError as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
+def checkpoint_and_sanitize_sqlite(path: Path | None = None) -> tuple[bool, str]:
+    """Checkpoint any WAL frames, convert DB to clean single-file DELETE mode, and remove sidecars."""
+    target = Path(path or DB)
+    if not target.exists():
+        return False, "Database file does not exist."
+    con = None
+    try:
+        con = sqlite3.connect(str(target), timeout=15.0)
+        con.execute("PRAGMA busy_timeout = 15000;")
+        try:
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        except sqlite3.DatabaseError as exc:
+            logger.warning("wal_checkpoint failed on %s (%s): %s", target, type(exc).__name__, exc)
+        con.execute("PRAGMA journal_mode = DELETE;")
+        con.commit()
+        chk = con.execute("PRAGMA integrity_check;").fetchall()
+        con.close()
+        con = None
+        remove_sqlite_sidecars(target)
+        ok = chk == [("ok",)]
+        return ok, "ok" if ok else str(chk[:3])
+    except sqlite3.DatabaseError as exc:
+        logger.error("SQLite sanitize error on %s (%s): %s", target, type(exc).__name__, exc, exc_info=True)
+        return False, f"{type(exc).__name__}: {exc}"
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+
+def _run_sqlite_migrations(con: sqlite3.Connection) -> None:
+    """Idempotent SQLite schema creation and column migrations (run once per DB file inode)."""
     con.executescript(SCHEMA)
+
     cols = {r[1] for r in con.execute("PRAGMA table_info(cold_emails)").fetchall()}
     if "followup_count" not in cols:
         con.execute("ALTER TABLE cold_emails ADD COLUMN followup_count INTEGER DEFAULT 0")
@@ -364,7 +481,106 @@ def get_db():
     con.execute("CREATE INDEX IF NOT EXISTS idx_apps_priority ON applications(company_priority, status)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_apps_canonical ON applications(canonical_key)")
     con.commit()
-    return con
+
+
+def get_db():
+    """Return a ready database connection (shared PostgreSQL if DATABASE_URL is set, else hardened SQLite).
+
+    Never blindly alters WAL mode on every call; never swallows DatabaseError corruption;
+    retries bounded lock errors cleanly.
+    """
+    if using_postgres():
+        import db_postgres
+        return db_postgres.get_pg_connection()
+
+    db_path = Path(DB)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    last_lock_err: Exception | None = None
+
+    for attempt in range(4):
+        con: sqlite3.Connection | None = None
+        try:
+            con = sqlite3.connect(db_path, timeout=30.0, check_same_thread=False)
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA busy_timeout = 30000;")
+
+            try:
+                sig = (str(db_path.resolve()), db_path.stat().st_ino)
+            except OSError:
+                sig = (str(db_path.resolve()), 0)
+
+            need_init = sig not in _INITIALIZED_SIGNATURES
+            if need_init:
+                with _INIT_LOCK:
+                    if sig not in _INITIALIZED_SIGNATURES:
+                        # Convert stale WAL-header DB to single-file DELETE mode if opened on synced container
+                        head = db_path.read_bytes()[:20] if db_path.exists() and db_path.stat().st_size >= 20 else b""
+                        if len(head) >= 20 and head[18] == 2:
+                            try:
+                                con.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                            except sqlite3.OperationalError:
+                                pass
+                            try:
+                                con.execute("PRAGMA journal_mode = DELETE;")
+                            except sqlite3.OperationalError:
+                                pass
+                        _run_sqlite_migrations(con)
+                        try:
+                            sig = (str(db_path.resolve()), db_path.stat().st_ino)
+                        except OSError:
+                            pass
+                        _INITIALIZED_SIGNATURES.add(sig)
+            return con
+        except sqlite3.OperationalError as exc:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+            msg = str(exc).lower()
+            if ("locked" in msg or "busy" in msg) and attempt < 3:
+                last_lock_err = exc
+                time.sleep(0.08 * (2 ** attempt) + random.uniform(0.01, 0.06))
+                continue
+            logger.error("SQLite OperationalError opening %s (%s): %s", db_path, type(exc).__name__, exc)
+            raise
+        except sqlite3.DatabaseError as exc:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+            logger.error(
+                "CRITICAL SQLite DatabaseError (possible file corruption or stale WAL sidecar) on %s (%s): %s",
+                db_path,
+                type(exc).__name__,
+                exc,
+                exc_info=True,
+            )
+            raise
+
+    assert last_lock_err is not None
+    raise last_lock_err
+
+
+@contextmanager
+def db_session():
+    """Context manager opening get_db() and ensuring safe commit/rollback/close."""
+    con = get_db()
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
 
 
 def record_event(con, job_id: str, stage: str, note: str = "", source: str = "system") -> None:

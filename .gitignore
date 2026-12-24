@@ -4,6 +4,10 @@ __pycache__/
 *:Zone.Identifier
 screenshots/
 data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+data/backups/
 *.zip
 !job-agent-extension.zip
 *.pdf
