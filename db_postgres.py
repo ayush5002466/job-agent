@@ -676,9 +676,15 @@ def get_pg_connection(dsn: str | None = None) -> CompatConnection:
         url = "postgresql://" + url[len("postgres://"):]
     if not url:
         raise RuntimeError("DATABASE_URL is not configured.")
-    if not url.startswith("postgresql://") or any(m in url for m in _PLACEHOLDER_MARKERS):
+    matched_placeholder = next((m for m in _PLACEHOLDER_MARKERS if m in url), None)
+    if matched_placeholder:
         raise ValueError(
-            "Invalid DATABASE_URL: replace placeholder text (e.g. [YOUR-DATABASE-PASSWORD]) with your real Supabase/Neon URI starting with postgresql://"
+            f"Invalid DATABASE_URL: input still contains literal placeholder '{matched_placeholder}'. Replace it with your actual password."
+        )
+    if not url.startswith("postgresql://"):
+        preview = url.split("://", 1)[0] + "://..." if "://" in url else f"(non-postgresql input, {len(url)} chars)"
+        raise ValueError(
+            f"Invalid DATABASE_URL: expected postgresql:// URI, got {preview}. Do not paste an https:// browser URL."
         )
     pool = _get_pool(url)
     try:

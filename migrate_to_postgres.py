@@ -28,7 +28,16 @@ def build_supabase_pooler_dsn(
     val = (raw_input or "").strip()
     if not val:
         raise ValueError("Empty input: enter your Supabase database password or full postgresql:// URI.")
-    if val.startswith(("postgresql://", "postgres://", "http://", "https://")):
+    if val.startswith(("http://", "https://")):
+        raise ValueError(
+            "You entered a web browser URL (https://...), NOT your database password. Type only your database password."
+        )
+    for marker in ("[YOUR-DATABASE-PASSWORD]", "[YOUR-PASSWORD]", "<YOUR-PASSWORD>", "PASTE_YOUR_"):
+        if marker in val:
+            raise ValueError(
+                f"You pasted the Supabase template containing '{marker}'. Do not copy from Connect; type only the password you saved in Database Settings."
+            )
+    if val.startswith(("postgresql://", "postgres://")):
         return val, False
     encoded_pw = urllib.parse.quote(val, safe="")
     dsn = f"postgresql://{user}:{encoded_pw}@{host}:{port}/{dbname}?sslmode=require"
