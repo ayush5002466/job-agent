@@ -34,12 +34,13 @@ from db import (
     verify_sqlite_file,
 )
 
-# Bridge Streamlit Secrets DATABASE_URL to environment once before opening shared connections
+# Bridge Streamlit Secrets DATABASE_URL to environment (and refresh if Secrets changed without a reboot)
 try:
-    if not os.getenv("DATABASE_URL") and "DATABASE_URL" in st.secrets:
+    if "DATABASE_URL" in st.secrets:
         _sec_dsn = str(st.secrets["DATABASE_URL"] or "").strip()
-        if _sec_dsn:
+        if _sec_dsn and os.getenv("DATABASE_URL", "").strip() != _sec_dsn:
             os.environ["DATABASE_URL"] = _sec_dsn
+            reset_db_cache()
 except Exception:
     pass
 

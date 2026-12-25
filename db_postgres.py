@@ -633,7 +633,8 @@ def _get_pool(dsn: str):
             conninfo=dsn,
             min_size=1,
             max_size=8,
-            timeout=20.0,
+            timeout=12.0,
+            kwargs={"connect_timeout": 8},
             check=ConnectionPool.check_connection,
         )
         _POOL_DSN = dsn
@@ -657,6 +658,9 @@ _PLACEHOLDER_MARKERS = (
     "[YOUR-DATABASE-PASSWORD]",
     "[YOUR-PASSWORD]",
     "<YOUR-PASSWORD>",
+    "<PASSWORD>",
+    "PUT_YOUR_REAL_PASSWORD_HERE",
+    "YOUR_ACTUAL_PASSWORD",
     "YOUR_REAL_HOST",
 )
 

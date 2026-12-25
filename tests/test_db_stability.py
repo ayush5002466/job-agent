@@ -207,6 +207,7 @@ class DatabaseStabilityAndPostgresTests(unittest.TestCase):
     def test_5_placeholder_dsn_rejection_and_pool_timeout_diagnostic(self):
         for bad_url in (
             "postgresql://postgres.ctbzmtpvhlhqzazixgws:[YOUR-DATABASE-PASSWORD]@aws-2-us-east-1.pooler.supabase.com:5432/postgres",
+            "postgresql://postgres.ctbzmtpvhlhqzazixgws:<PASSWORD>@aws-2-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require",
             "https://supabase.com/dashboard/project/ctbzmtpvhlhqzazixgws/database/settings",
             "PASTE_YOUR_REAL_URL",
         ):
