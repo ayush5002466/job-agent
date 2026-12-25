@@ -628,6 +628,16 @@ def _get_pool(dsn: str):
                 _POOL.close()
             except Exception:
                 pass
+            _POOL = None
+            _POOL_DSN = ""
+        # Single-shot preflight prevents psycopg_pool background retries from tripping Supabase ECIRCUITBREAKER
+        try:
+            import psycopg
+            with psycopg.connect(dsn, connect_timeout=8):
+                pass
+        except Exception as exc:
+            raise RuntimeError(f"PostgreSQL connection failed ({type(exc).__name__}: {exc})") from exc
+
         from psycopg_pool import ConnectionPool
         _POOL = ConnectionPool(
             conninfo=dsn,

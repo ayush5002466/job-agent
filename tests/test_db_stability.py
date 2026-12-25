@@ -244,6 +244,14 @@ class DatabaseStabilityAndPostgresTests(unittest.TestCase):
         self.assertFalse(encoded_full)
         self.assertEqual(dsn_full, "postgresql://u:p@host:5432/db")
 
+        import psycopg
+        import psycopg_pool
+        with patch.object(psycopg, "connect", side_effect=RuntimeError("password auth failed")), \
+             patch.object(psycopg_pool, "ConnectionPool", side_effect=AssertionError("pool should not start")):
+            with self.assertRaises(RuntimeError) as pre_ctx:
+                db_postgres._get_pool("postgresql://u:bad@localhost:5432/db")
+        self.assertIn("password auth failed", str(pre_ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
