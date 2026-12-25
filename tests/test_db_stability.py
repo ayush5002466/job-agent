@@ -204,6 +204,31 @@ class DatabaseStabilityAndPostgresTests(unittest.TestCase):
         self.assertEqual(pre["counts"]["company_knowledge"], 1)
         self.assertEqual(pre["counts"]["decision_log"], 1)
 
+    def test_5_placeholder_dsn_rejection_and_pool_timeout_diagnostic(self):
+        for bad_url in (
+            "postgresql://postgres.ctbzmtpvhlhqzazixgws:[YOUR-DATABASE-PASSWORD]@aws-2-us-east-1.pooler.supabase.com:5432/postgres",
+            "https://supabase.com/dashboard/project/ctbzmtpvhlhqzazixgws/database/settings",
+            "PASTE_YOUR_REAL_URL",
+        ):
+            with self.assertRaises(ValueError):
+                db_postgres.get_pg_connection(bad_url)
+
+        class FakePoolTimeout(Exception):
+            pass
+        FakePoolTimeout.__name__ = "PoolTimeout"
+
+        class FailingPool:
+            def getconn(self):
+                raise FakePoolTimeout("timeout")
+            def close(self):
+                pass
+
+        with patch.object(db_postgres, "_get_pool", return_value=FailingPool()), \
+             patch.object(db_postgres, "_diagnose_pool_timeout", return_value="OperationalError: password authentication failed"):
+            with self.assertRaises(RuntimeError) as ctx:
+                db_postgres.get_pg_connection("postgresql://user:pass@localhost:5432/postgres")
+        self.assertIn("password authentication failed", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

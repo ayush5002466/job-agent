@@ -651,18 +651,44 @@ def ensure_pg_schema(con: CompatConnection) -> None:
         _PG_SCHEMA_INITIALIZED = True
 
 
+_PLACEHOLDER_MARKERS = (
+    "PASTE_YOUR_",
+    "USER:PASSWORD@HOST",
+    "[YOUR-DATABASE-PASSWORD]",
+    "[YOUR-PASSWORD]",
+    "<YOUR-PASSWORD>",
+    "YOUR_REAL_HOST",
+)
+
+
+def _diagnose_pool_timeout(url: str) -> str:
+    try:
+        import psycopg
+        with psycopg.connect(url, connect_timeout=8) as _probe:
+            return "Direct psycopg probe succeeded; pool acquire timed out."
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"
+
+
 def get_pg_connection(dsn: str | None = None) -> CompatConnection:
     url = (dsn or get_database_url()).strip()
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
     if not url:
         raise RuntimeError("DATABASE_URL is not configured.")
-    if not url.startswith("postgresql://") or "PASTE_YOUR_" in url or "USER:PASSWORD@HOST" in url:
+    if not url.startswith("postgresql://") or any(m in url for m in _PLACEHOLDER_MARKERS):
         raise ValueError(
-            "Invalid DATABASE_URL: replace placeholder text with your real Supabase/Neon URI starting with postgresql://"
+            "Invalid DATABASE_URL: replace placeholder text (e.g. [YOUR-DATABASE-PASSWORD]) with your real Supabase/Neon URI starting with postgresql://"
         )
     pool = _get_pool(url)
-    con = CompatConnection(pool)
+    try:
+        con = CompatConnection(pool)
+    except Exception as exc:
+        if type(exc).__name__ == "PoolTimeout":
+            detail = _diagnose_pool_timeout(url)
+            reset_pg_cache()
+            raise RuntimeError(f"PostgreSQL connection failed ({detail})") from exc
+        raise
     ensure_pg_schema(con)
     return con
 
