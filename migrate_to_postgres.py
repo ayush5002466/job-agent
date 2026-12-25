@@ -3,13 +3,36 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import getpass
 import json
 from pathlib import Path
 import sqlite3
 import sys
+import urllib.parse
 
 import db
 import db_postgres
+
+
+def build_supabase_pooler_dsn(
+    raw_input: str,
+    user: str,
+    host: str,
+    port: int = 5432,
+    dbname: str = "postgres",
+) -> tuple[str, bool]:
+    """Build a safely URL-encoded PostgreSQL DSN from a password or full URI.
+
+    Returns (dsn, password_was_percent_encoded).
+    """
+    val = (raw_input or "").strip()
+    if not val:
+        raise ValueError("Empty input: enter your Supabase database password or full postgresql:// URI.")
+    if val.startswith(("postgresql://", "postgres://", "http://", "https://")):
+        return val, False
+    encoded_pw = urllib.parse.quote(val, safe="")
+    dsn = f"postgresql://{user}:{encoded_pw}@{host}:{port}/{dbname}?sslmode=require"
+    return dsn, encoded_pw != val
 
 
 def _collect_sqlite_snapshot(sqlite_path: Path) -> dict:
@@ -171,8 +194,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Migrate CareerOS SQLite database to PostgreSQL cleanly.")
     parser.add_argument("--sqlite", default=str(db.DB), help="Path to SQLite applications.db")
     parser.add_argument("--verify-only", action="store_true", help="Verify counts match without writing")
+    parser.add_argument("--prompt-user", default="", help="Prompt safely for DB password for this Postgres user")
+    parser.add_argument("--prompt-host", default="", help="Postgres pooler host used with --prompt-user")
     args = parser.parse_args()
 
-    res = migrate_sqlite_to_postgres(Path(args.sqlite), verify_only=args.verify_only)
+    pg_dsn = None
+    if args.prompt_user and args.prompt_host:
+        raw_secret = getpass.getpass("Enter Supabase DB password (or full postgresql:// URI): ")
+        pg_dsn, was_encoded = build_supabase_pooler_dsn(raw_secret, args.prompt_user, args.prompt_host)
+        if was_encoded:
+            print(
+                "Note: your password had special characters, so it was automatically URL-encoded for Postgres.",
+                file=sys.stderr,
+            )
+
+    res = migrate_sqlite_to_postgres(Path(args.sqlite), pg_dsn=pg_dsn, verify_only=args.verify_only)
     print(json.dumps(res, indent=2))
     sys.exit(0 if res.get("ok") else 1)

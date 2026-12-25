@@ -229,6 +229,20 @@ class DatabaseStabilityAndPostgresTests(unittest.TestCase):
                 db_postgres.get_pg_connection("postgresql://user:pass@localhost:5432/postgres")
         self.assertIn("password authentication failed", str(ctx.exception))
 
+        dsn, encoded = migrate_to_postgres.build_supabase_pooler_dsn(
+            "p@ss:w/rd#1", "postgres.ctbzmtpvhlhqzazixgws", "aws-2-us-east-1.pooler.supabase.com"
+        )
+        self.assertTrue(encoded)
+        self.assertEqual(
+            dsn,
+            "postgresql://postgres.ctbzmtpvhlhqzazixgws:p%40ss%3Aw%2Frd%231@aws-2-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require",
+        )
+        dsn_full, encoded_full = migrate_to_postgres.build_supabase_pooler_dsn(
+            "postgresql://u:p@host:5432/db", "u", "other"
+        )
+        self.assertFalse(encoded_full)
+        self.assertEqual(dsn_full, "postgresql://u:p@host:5432/db")
+
 
 if __name__ == "__main__":
     unittest.main()
