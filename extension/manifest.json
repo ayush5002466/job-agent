@@ -25,6 +25,7 @@
   ],
   "host_permissions": [
     "https://raw.githubusercontent.com/*",
+    "https://cdn.jsdelivr.net/*",
     "https://api.github.com/*",
     "https://api.groq.com/*"
   ],

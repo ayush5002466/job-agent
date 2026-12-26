@@ -175,7 +175,7 @@ def store_fact(con, subject: str, predicate: str, obj: str, confidence: float = 
         """INSERT INTO knowledge_facts (subject, predicate, object, confidence, source)
            VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(subject, predicate, object) DO UPDATE SET
-               confidence = MAX(knowledge_facts.confidence, excluded.confidence),
+               confidence = CASE WHEN excluded.confidence > knowledge_facts.confidence THEN excluded.confidence ELSE knowledge_facts.confidence END,
                source = excluded.source""",
         (subj, predicate, str(obj), float(confidence), source),
     )

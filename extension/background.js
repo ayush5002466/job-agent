@@ -1,6 +1,18 @@
 const RAW_BASE = "https://raw.githubusercontent.com/ayush5002466/job-agent/main";
+const CDN_BASE = "https://cdn.jsdelivr.net/gh/ayush5002466/job-agent@main";
+const API_RAW_BASE = "https://api.github.com/repos/ayush5002466/job-agent/contents";
 const EXTENSION_JOBS_URL = `${RAW_BASE}/data/extension_jobs.json`;
+const EXTENSION_JOBS_MIRRORS = [
+  `${RAW_BASE}/data/extension_jobs.json`,
+  `${CDN_BASE}/data/extension_jobs.json`,
+  `${API_RAW_BASE}/data/extension_jobs.json?ref=main`,
+];
 const REMOTE_OVERRIDES_URL = `${RAW_BASE}/data/manual_overrides.json`;
+const REMOTE_OVERRIDES_MIRRORS = [
+  `${RAW_BASE}/data/manual_overrides.json`,
+  `${CDN_BASE}/data/manual_overrides.json`,
+  `${API_RAW_BASE}/data/manual_overrides.json?ref=main`,
+];
 const REMOTE_CONTACTS_URL = `${RAW_BASE}/data/manual_cold_contacts.json`;
 const REMOTE_ANSWERS_URL = `${RAW_BASE}/data/answer_memory.json`;
 const GITHUB_OVERRIDES_API =
@@ -193,14 +205,35 @@ function applyOverridesToData(rawData, overrides, pendingContacts = []) {
   return data;
 }
 
-async function fetchRemoteOverrides(now) {
-  try {
-    const r = await fetch(`${REMOTE_OVERRIDES_URL}?t=${now}`, { cache: "no-store" });
-    if (r.ok) {
-      const parsed = await r.json();
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+async function fetchJsonWithMirrors(urls, now, token = "") {
+  let lastErr = null;
+  let lastStatus = 0;
+  for (const base of urls) {
+    const isApi = base.startsWith(API_RAW_BASE);
+    const sep = base.includes("?") ? "&" : "?";
+    const url = isApi ? base : `${base}${sep}t=${now}`;
+    const headers = isApi
+      ? { Accept: "application/vnd.github.raw+json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+      : {};
+    try {
+      const resp = await fetch(url, { cache: "no-store", headers });
+      if (resp.ok) {
+        const json = await resp.json();
+        return { ok: true, data: json };
+      }
+      lastStatus = resp.status;
+    } catch (err) {
+      lastErr = err;
     }
-  } catch (_) {}
+  }
+  return { ok: false, status: lastStatus, error: lastErr };
+}
+
+async function fetchRemoteOverrides(now, token = "") {
+  const res = await fetchJsonWithMirrors(REMOTE_OVERRIDES_MIRRORS, now, token);
+  if (res.ok && res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
+    return res.data;
+  }
   return {};
 }
 
@@ -550,12 +583,13 @@ async function fetchExtensionJobs(force = false) {
   }
 
   try {
-    const [jobsResp, remoteOv] = await Promise.all([
-      fetch(`${EXTENSION_JOBS_URL}?t=${now}`, { cache: "no-store" }),
-      fetchRemoteOverrides(now),
+    const token = String(stored.githubToken || "").trim();
+    const [jobsRes, remoteOv] = await Promise.all([
+      fetchJsonWithMirrors(EXTENSION_JOBS_MIRRORS, now, token),
+      fetchRemoteOverrides(now, token),
     ]);
-    if (jobsResp.ok) {
-      const baseData = await jobsResp.json();
+    if (jobsRes.ok && jobsRes.data) {
+      const baseData = jobsRes.data;
       const mergedOverrides = mergeOverrides(remoteOv, mergeOverrides(localOv, pendingOv));
       const syncedData = applyOverridesToData(baseData, mergedOverrides, pendingCt);
       const pendingCount = Object.keys(pendingOv).length + pendingCt.length;
@@ -577,10 +611,13 @@ async function fetchExtensionJobs(force = false) {
       });
       return { data: syncedData, syncState };
     }
+    const errTxt = jobsRes.status
+      ? `Backend fetch HTTP ${jobsRes.status}`
+      : `Offline or unreachable (${String(jobsRes.error || "Network error").slice(0, 90)})`;
     syncState = buildSyncState(stored.jobAgentData, {
       ...syncState,
       connected: false,
-      lastError: `Backend fetch HTTP ${jobsResp.status}`,
+      lastError: errTxt,
       pendingCount: Object.keys(pendingOv).length + pendingCt.length,
       pendingOverridesCount: Object.keys(pendingOv).length,
       pendingContactsCount: pendingCt.length,

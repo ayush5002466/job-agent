@@ -338,8 +338,12 @@ class ExtensionGlobalSyncTests(unittest.TestCase):
             self.assertIn(status, pop_js)
             self.assertIn(status, cnt_js)
 
-        for required_tok in ("pendingOverrides", "pendingContacts", "pendingAnswerMemory", "FLUSH_SYNC_QUEUE", "QUEUE_OUTREACH_CONTACT", "checkOutreachDuplicate", "mergeOverrides", "GENERATE_AI_ANSWER", "SAVE_FORM_REPORT"):
+        for required_tok in ("pendingOverrides", "pendingContacts", "pendingAnswerMemory", "FLUSH_SYNC_QUEUE", "QUEUE_OUTREACH_CONTACT", "checkOutreachDuplicate", "mergeOverrides", "GENERATE_AI_ANSWER", "SAVE_FORM_REPORT", "EXTENSION_JOBS_MIRRORS"):
             self.assertIn(required_tok, bg_js)
+        self.assertIn("dash-open-main-btn", pop_html)
+        self.assertIn("top-dash-btn", pop_html)
+        self.assertIn("dash-open-main-btn", pop_js)
+        self.assertIn("https://cdn.jsdelivr.net/*", manifest["host_permissions"])
         self.assertIn("Accepted by Gmail", pop_js)
         self.assertIn("Accepted by Gmail", cnt_js)
         self.assertTrue((ROOT / "job-agent-extension.zip").is_file())

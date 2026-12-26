@@ -159,7 +159,7 @@ def upsert_source_registry(
                END,
                last_error = excluded.last_error,
                jobs_discovered = CASE
-                   WHEN ? = 1 THEN MAX(excluded.jobs_discovered, 0)
+                   WHEN ? = 1 THEN CASE WHEN excluded.jobs_discovered > 0 THEN excluded.jobs_discovered ELSE 0 END
                    ELSE source_registry.jobs_discovered
                END,
                verification_status = CASE

@@ -1,4 +1,5 @@
 const DASHBOARD_URL = "https://ayush-job-agent.streamlit.app";
+const HR_SHEET_URL = "https://docs.google.com/spreadsheets/d/1l-_oPYkww68l_Gookk0rC1Do472LA5dFzJZCenYPUPY/edit";
 let currentTabStatus = "APPLY_ON_SITE";
 let loadedData = null;
 let loadedSyncState = null;
@@ -423,6 +424,9 @@ document.getElementById("flush-btn").addEventListener("click", () => {
   });
 });
 document.getElementById("open-dash-btn").addEventListener("click", () => chrome.tabs.create({ url: DASHBOARD_URL }));
+document.getElementById("top-dash-btn")?.addEventListener("click", () => chrome.tabs.create({ url: DASHBOARD_URL }));
+document.getElementById("dash-open-main-btn")?.addEventListener("click", () => chrome.tabs.create({ url: DASHBOARD_URL }));
+document.getElementById("dash-hr-sheet-btn")?.addEventListener("click", () => chrome.tabs.create({ url: HR_SHEET_URL }));
 document.getElementById("open-profile-btn").addEventListener("click", toggleProfilePanel);
 document.getElementById("review-btn").addEventListener("click", () => renderReviewQuestions(false));
 
