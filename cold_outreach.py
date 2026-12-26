@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import html
 import json
@@ -580,9 +581,10 @@ def _discover_from_mnc_pages(con, max_domains_per_run: int = 35) -> int:
 
     if len(batch) < max_domains_per_run:
         rows = con.execute(
-            """SELECT DISTINCT company FROM applications
+            """SELECT company FROM applications
                WHERE company IS NOT NULL AND company != ''
-               ORDER BY COALESCE(score, 0) DESC, id DESC LIMIT 600"""
+               GROUP BY company
+               ORDER BY MAX(COALESCE(score, 0)) DESC, MAX(id) DESC LIMIT 600"""
         ).fetchall()
         for r in rows:
             if len(batch) >= max_domains_per_run:
@@ -917,13 +919,17 @@ def _select_due_followups(con, limit: int = 1) -> list:
     """Select verified SENT contacts >= 7 days old with 0 prior follow-ups, skipping bounces, auto-responders & human replies."""
     if limit <= 0:
         return []
+    now_utc = datetime.now(timezone.utc)
+    cutoff_7d = (now_utc - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    now_utc_str = now_utc.strftime("%Y-%m-%d %H:%M:%S")
     rows = con.execute(
         """SELECT * FROM cold_emails
            WHERE status='SENT'
              AND COALESCE(followup_count, 0) = 0
              AND sent_at IS NOT NULL
-             AND sent_at <= datetime('now', '-7 days')
-           ORDER BY sent_at ASC, id ASC"""
+             AND sent_at <= ?
+           ORDER BY sent_at ASC, id ASC""",
+        (cutoff_7d,),
     ).fetchall()
     if not rows:
         return []
@@ -961,12 +967,9 @@ def _select_due_followups(con, limit: int = 1) -> list:
         if "delivery_status" in r.keys() and r["delivery_status"] in ("DELIVERY_PENDING", "PERMANENT_BOUNCE", "INVALID_ADDRESS"):
             continue
         if "gmail_retry_until" in r.keys() and r["gmail_retry_until"]:
-            try:
-                still_retrying = con.execute("SELECT 1 WHERE ? > CURRENT_TIMESTAMP", (r["gmail_retry_until"],)).fetchone()
-                if still_retrying:
-                    continue
-            except Exception:
-                pass
+            retry_norm = str(r["gmail_retry_until"]).replace("T", " ").rstrip("Z")[:19]
+            if retry_norm > now_utc_str:
+                continue
         due.append(r)
         if len(due) >= limit:
             break
@@ -992,6 +995,10 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
     con = con or get_db()
     _ensure_tables(con)
 
+    now_utc = datetime.now(timezone.utc)
+    now_utc_str = now_utc.strftime("%Y-%m-%d %H:%M:%S")
+    cutoff_24h = (now_utc - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+
     # Check sender account health / active rate-limit cooldown
     sh = con.execute("SELECT status, rate_limited_until, last_error FROM sender_account_health WHERE account=?", (gmail_user,)).fetchone()
     if sh:
@@ -999,15 +1006,16 @@ def send_queued_cold_emails(con=None, max_per_run: int = 2) -> int:
             print(f"🚨 Gmail sender {gmail_user} has AUTH_ERROR ({sh['last_error']}); aborting outreach until fixed.")
             return 0
         if sh["rate_limited_until"]:
-            rl = con.execute("SELECT 1 WHERE ? > CURRENT_TIMESTAMP", (sh["rate_limited_until"],)).fetchone()
-            if rl:
+            rl_norm = str(sh["rate_limited_until"]).replace("T", " ").rstrip("Z")[:19]
+            if rl_norm > now_utc_str:
                 print(f"⏸️ Gmail sender {gmail_user} rate-limited until {sh['rate_limited_until']} UTC; skipping run.")
                 return 0
 
     sent_24h = con.execute(
         """SELECT COUNT(*) FROM cold_emails
-           WHERE (status='SENT' AND sent_at >= datetime('now', '-24 hours'))
-              OR (followup_sent_at IS NOT NULL AND followup_sent_at >= datetime('now', '-24 hours'))"""
+           WHERE (status='SENT' AND sent_at >= ?)
+              OR (followup_sent_at IS NOT NULL AND followup_sent_at >= ?)""",
+        (cutoff_24h, cutoff_24h),
     ).fetchone()[0]
     remaining_today = daily_cap - sent_24h
     if remaining_today <= 0:
@@ -1246,12 +1254,15 @@ def sync_mnc_referrals(con=None) -> int:
 def run_cold_outreach() -> None:
     """24x7 cold outreach cycle: discover real HR/MNC emails -> link MNC referrals -> draft tailored pitch -> send with PDF."""
     con = get_db()
-    discover_hr_contacts(con)
     try:
-        sync_mnc_referrals(con)
-    except Exception as exc:
-        print(f"Referral sync warning: {exc}")
-    send_queued_cold_emails(con)
+        discover_hr_contacts(con)
+        try:
+            sync_mnc_referrals(con)
+        except Exception as exc:
+            print(f"Referral sync warning: {exc}")
+        send_queued_cold_emails(con)
+    finally:
+        con.close()
 
 
 if __name__ == "__main__":

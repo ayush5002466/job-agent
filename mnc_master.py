@@ -1,6 +1,7 @@
 """Global MNC Master Database & Priority Classification Engine for CareerOS V2."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -373,12 +374,14 @@ def sync_mnc_master_table(con, registry_path: Path = Path("companies_registry.js
 
     active_counts: dict[str, tuple[int, int]] = {}
     try:
+        cutoff_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
         for ar in con.execute(
             """SELECT company, COUNT(*) AS cnt,
-                      SUM(CASE WHEN published_at IS NOT NULL AND published_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) AS fresh_cnt
+                      SUM(CASE WHEN published_at IS NOT NULL AND published_at >= ? THEN 1 ELSE 0 END) AS fresh_cnt
                FROM applications
                WHERE status IN ('APPLY_ON_SITE', 'AWAITING_APPROVAL', 'DRAFTED', 'NEEDS_MANUAL_CAPTCHA', 'UNSUPPORTED_FORM', 'SUBMITTED')
-               GROUP BY company"""
+               GROUP BY company""",
+            (cutoff_24h,),
         ).fetchall():
             info = classify_company(ar["company"] or "")
             prev_c, prev_f = active_counts.get(info["company_key"], (0, 0))

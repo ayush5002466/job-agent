@@ -252,6 +252,57 @@ class DatabaseStabilityAndPostgresTests(unittest.TestCase):
                 db_postgres._get_pool("postgresql://u:bad@localhost:5432/db")
         self.assertIn("password auth failed", str(pre_ctx.exception))
 
+    def test_6_postgres_percent_escape_datetime_norm_and_coalesce_casts(self):
+        from datetime import datetime, timezone
+
+        pg_sql, kind = db_postgres.translate_sqlite_to_postgres(
+            "SELECT * FROM gmail_responses WHERE lower(COALESCE(sender, '')) NOT LIKE ? AND lower(COALESCE(subject, '')) NOT LIKE 'action required:%'",
+            escape_percent=True,
+        )
+        self.assertEqual(kind, "normal")
+        self.assertIn("NOT LIKE %s", pg_sql)
+        self.assertIn("'action required:%%'", pg_sql)
+
+        class FakeCur:
+            def __init__(self):
+                self.description = [types.SimpleNamespace(name="id"), types.SimpleNamespace(name="created_at")]
+                self.rowcount = 1
+                self.seen_sql = ""
+                self.seen_params = "SENTINEL"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params):
+                self.seen_sql = sql
+                self.seen_params = params
+
+            def fetchall(self):
+                return [(42, datetime(2026, 12, 26, 5, 50, 20, tzinfo=timezone.utc))]
+
+        fake_cur = FakeCur()
+
+        class FakeRawConn:
+            def cursor(self):
+                return fake_cur
+
+        class FakePool:
+            def getconn(self):
+                return FakeRawConn()
+
+            def putconn(self, _c):
+                pass
+
+        compat = db_postgres.CompatConnection(FakePool())
+        res = compat._raw_exec("SELECT id, created_at FROM applications WHERE job_id LIKE '%gh%'", ()).fetchall()
+        self.assertIsNone(fake_cur.seen_params)
+        self.assertIn("'%gh%'", fake_cur.seen_sql)
+        self.assertEqual(res[0]["created_at"], "2026-12-26 05:50:20")
+        self.assertIsInstance(res[0]["created_at"], str)
+
 
 if __name__ == "__main__":
     unittest.main()

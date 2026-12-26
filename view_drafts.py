@@ -595,9 +595,14 @@ try:
 
     try:
         cold_rows = con.execute(
-            "SELECT * FROM cold_emails ORDER BY CASE status WHEN 'SENT' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, COALESCE(sent_at, created_at) DESC, id DESC"
+            "SELECT * FROM cold_emails ORDER BY CASE status WHEN 'SENT' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, COALESCE(NULLIF(sent_at, ''), CAST(created_at AS TEXT)) DESC, id DESC"
         ).fetchall()
-    except Exception:
+    except Exception as _q_exc:
+        _dash_logger.warning("cold_emails load warning (%s): %s", type(_q_exc).__name__, _q_exc)
+        try:
+            con.rollback()
+        except Exception:
+            pass
         cold_rows = []
 
     try:
@@ -607,7 +612,12 @@ try:
         strat_row = con.execute(
             "SELECT reasoning FROM decision_log WHERE decision='STRATEGIC_PLAN' ORDER BY id DESC LIMIT 1"
         ).fetchone()
-    except Exception:
+    except Exception as _q_exc:
+        _dash_logger.warning("knowledge load warning (%s): %s", type(_q_exc).__name__, _q_exc)
+        try:
+            con.rollback()
+        except Exception:
+            pass
         kb_companies = []
         kb_facts_count = 0
         kb_decisions = []
@@ -622,7 +632,12 @@ try:
         referral_rows = con.execute("SELECT * FROM referrals ORDER BY id DESC LIMIT 120").fetchall()
         source_reg_rows = con.execute("SELECT * FROM source_registry ORDER BY CASE source_type WHEN 'private_mnc' THEN 0 WHEN 'indian_tech' THEN 1 WHEN 'psu_govt' THEN 2 ELSE 3 END, jobs_discovered DESC").fetchall()
         psu_rows = con.execute("SELECT * FROM psu_opportunities ORDER BY first_seen_at DESC LIMIT 60").fetchall()
-    except Exception:
+    except Exception as _q_exc:
+        _dash_logger.warning("telemetry load warning (%s): %s", type(_q_exc).__name__, _q_exc)
+        try:
+            con.rollback()
+        except Exception:
+            pass
         health_rows = []
         last_agent_run = None
         gmail_resp_rows = []

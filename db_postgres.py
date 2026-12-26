@@ -1,7 +1,9 @@
 """PostgreSQL shared persistence & SQLite-SQL compatibility adapter for CareerOS."""
 from __future__ import annotations
 
+import atexit
 from collections.abc import Iterator
+from datetime import datetime, timezone
 import logging
 import os
 import re
@@ -371,7 +373,7 @@ def get_database_url() -> str:
     return url
 
 
-def _replace_qmarks_outside_quotes(sql: str) -> str:
+def _replace_qmarks_outside_quotes(sql: str, escape_percent: bool = False) -> str:
     out: list[str] = []
     in_single = False
     i = 0
@@ -387,13 +389,19 @@ def _replace_qmarks_outside_quotes(sql: str) -> str:
             in_single = not in_single
         elif ch == "?" and not in_single:
             out.append("%s")
+        elif ch == "%" and escape_percent:
+            if not in_single and sql[i:i + 2] in ("%s", "%b", "%t", "%%"):
+                out.append(sql[i:i + 2])
+                i += 2
+                continue
+            out.append("%%")
         else:
             out.append(ch)
         i += 1
     return "".join(out)
 
 
-def translate_sqlite_to_postgres(sql: str) -> tuple[str, str]:
+def translate_sqlite_to_postgres(sql: str, escape_percent: bool = False) -> tuple[str, str]:
     """Translate CareerOS SQLite SQL idioms into safe parameterized PostgreSQL SQL.
 
     Returns `(pg_sql, kind)` where kind is `'normal'`, `'pragma_noop'`, or `'pragma_table_info:<table>'`.
@@ -462,7 +470,7 @@ def translate_sqlite_to_postgres(sql: str) -> tuple[str, str]:
             out = out.rstrip().rstrip(";") + f" ON CONFLICT ({pk}) DO NOTHING"
         had_on_conflict = True
 
-    out = _replace_qmarks_outside_quotes(out)
+    out = _replace_qmarks_outside_quotes(out, escape_percent=escape_percent)
 
     # Auto-add RETURNING id for inserts into SERIAL ID tables so cur.lastrowid works
     m_ins = re.match(r"^\s*INSERT\s+INTO\s+([a-zA-Z_][a-zA-Z0-9_]*)\b", out, re.IGNORECASE)
@@ -543,23 +551,37 @@ class CompatConnection:
         self.is_postgres = True
 
     def _raw_exec(self, sql: str, params=None) -> CompatCursor:
-        pg_sql, kind = translate_sqlite_to_postgres(sql)
+        param_tuple = tuple(params) if params is not None else ()
+        has_params = len(param_tuple) > 0
+        pg_sql, kind = translate_sqlite_to_postgres(sql, escape_percent=has_params)
         if kind in ("noop", "pragma_noop"):
             return CompatCursor([], [], 0, None)
         if kind == "pragma_table_info":
             real_sql, tbl = pg_sql.split("::TABLE:", 1)
-            params = (tbl,)
+            param_tuple = (tbl,)
+            has_params = True
             pg_sql = real_sql
 
         with self._conn.cursor() as cur:
-            cur.execute(pg_sql, tuple(params) if params is not None else None)
+            cur.execute(pg_sql, param_tuple if has_params else None)
             lastrowid = None
             rows: list[CompatRow] = []
             cols: list[str] = []
             if cur.description is not None:
                 cols = [d.name for d in cur.description]
                 raw_rows = cur.fetchall()
-                rows = [CompatRow(cols, tuple(r)) for r in raw_rows]
+                rows = [
+                    CompatRow(
+                        cols,
+                        tuple(
+                            v.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                            if isinstance(v, datetime) and v.tzinfo is not None
+                            else (v.strftime("%Y-%m-%d %H:%M:%S") if isinstance(v, datetime) else v)
+                            for v in r
+                        ),
+                    )
+                    for r in raw_rows
+                ]
                 if kind == "insert_returning_id" and raw_rows:
                     lastrowid = raw_rows[0][0]
             return CompatCursor(cols, rows, cur.rowcount if cur.rowcount is not None else 0, lastrowid)
@@ -605,6 +627,12 @@ class CompatConnection:
             except Exception:
                 pass
 
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def __enter__(self) -> CompatConnection:
         return self
 
@@ -642,8 +670,8 @@ def _get_pool(dsn: str):
         _POOL = ConnectionPool(
             conninfo=dsn,
             min_size=1,
-            max_size=8,
-            timeout=12.0,
+            max_size=24,
+            timeout=15.0,
             kwargs={"connect_timeout": 8},
             check=ConnectionPool.check_connection,
         )
@@ -724,3 +752,6 @@ def reset_pg_cache() -> None:
         _POOL = None
         _POOL_DSN = ""
         _PG_SCHEMA_INITIALIZED = False
+
+
+atexit.register(reset_pg_cache)

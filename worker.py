@@ -106,6 +106,13 @@ def _check_portal_live(row) -> tuple[str, str]:
 def cleanup_ineligible():
     """Reject closed, fake, unpaid, WeWorkRemotely, duplicate, foreign, or Lever listings."""
     con = get_db()
+    try:
+        _cleanup_ineligible_body(con)
+    finally:
+        con.close()
+
+
+def _cleanup_ineligible_body(con):
     overrides_path = Path("data/manual_overrides.json")
     if overrides_path.exists():
         try:
@@ -360,40 +367,46 @@ def _get_captcha_companies(con) -> set[str]:
 
 def auto_approve():
     con = get_db()
-    import knowledge
+    try:
+        import knowledge
 
-    captcha_companies = _get_captcha_companies(con)
-    jobs = con.execute("SELECT * FROM applications WHERE status='DRAFTED'").fetchall()
-    for job in jobs:
-        if (job["score"] or 0) >= 60 and is_relevant_title(job["title"] or ""):
-            plan = knowledge.decide_job_action(con, job, captcha_companies)
-            update_status(con, job["job_id"], plan["status"])
-            knowledge.log_decision(
-                con,
-                "job",
-                job["job_id"],
-                job["company"] or "",
-                plan["decision"],
-                plan["priority"],
-                plan["confidence"],
-                plan["reasoning"],
-                plan["facts"],
-            )
-            print(f"✅ Approved ({plan['status']} | {plan['decision']}) {job['title']} @ {job['company']}")
-        else:
-            update_status(
-                con,
-                job["job_id"],
-                "REJECTED",
-                rationale=job["rationale"] or "Did not meet auto-approval criteria.",
-            )
+        captcha_companies = _get_captcha_companies(con)
+        jobs = con.execute("SELECT * FROM applications WHERE status='DRAFTED'").fetchall()
+        for job in jobs:
+            if (job["score"] or 0) >= 60 and is_relevant_title(job["title"] or ""):
+                plan = knowledge.decide_job_action(con, job, captcha_companies)
+                update_status(con, job["job_id"], plan["status"])
+                knowledge.log_decision(
+                    con,
+                    "job",
+                    job["job_id"],
+                    job["company"] or "",
+                    plan["decision"],
+                    plan["priority"],
+                    plan["confidence"],
+                    plan["reasoning"],
+                    plan["facts"],
+                )
+                print(f"✅ Approved ({plan['status']} | {plan['decision']}) {job['title']} @ {job['company']}")
+            else:
+                update_status(
+                    con,
+                    job["job_id"],
+                    "REJECTED",
+                    rationale=job["rationale"] or "Did not meet auto-approval criteria.",
+                )
+    finally:
+        con.close()
 
 
 def run_application_engine():
     con = get_db()
-    pending_count = con.execute(
-        "SELECT COUNT(*) FROM applications WHERE status='AWAITING_APPROVAL'"
-    ).fetchone()[0]
+    try:
+        pending_count = con.execute(
+            "SELECT COUNT(*) FROM applications WHERE status='AWAITING_APPROVAL'"
+        ).fetchone()[0]
+    finally:
+        con.close()
     if pending_count:
         print(f"\n🚀 Processing up to 15 of {pending_count} AWAITING_APPROVAL jobs...")
         try:
@@ -506,6 +519,13 @@ def sync_manual_overrides():
     if not overrides:
         return
     con = get_db()
+    try:
+        return _sync_manual_overrides_body(con, overrides)
+    finally:
+        con.close()
+
+
+def _sync_manual_overrides_body(con, overrides: dict):
     applied = 0
     for jid, raw_val in overrides.items():
         entry = _normalize_override_entry(raw_val)
@@ -568,45 +588,56 @@ def sync_answer_memory():
     if not items:
         return 0
     con = get_db()
-    upserted = 0
-    for it in items:
-        akey = str(it.get("answer_key") or "").strip()[:120]
-        nq = str(it.get("normalized_question") or "").strip()[:300]
-        ans = str(it.get("answer_value") or "").strip()[:1500]
-        if not akey or not nq or not ans or not it.get("confirmed", True):
-            continue
-        cat = str(it.get("category") or "UNKNOWN").upper()[:40]
-        scope = "company_specific" if cat in ("E_LEGAL_DECLARATIONS", "LEGAL_DECLARATION") else str(it.get("scope") or "universal")[:30]
-        con.execute(
-            """INSERT INTO answer_memory (answer_key, normalized_question, canonical_field, answer_value, category, scope, company, ats_platform, confirmed, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, COALESCE(?, CURRENT_TIMESTAMP))
-               ON CONFLICT(answer_key) DO UPDATE SET
-                 answer_value=excluded.answer_value,
-                 canonical_field=excluded.canonical_field,
-                 category=excluded.category,
-                 scope=excluded.scope,
-                 updated_at=excluded.updated_at""",
-            (
-                akey,
-                nq,
-                str(it.get("canonical_field") or "")[:60],
-                ans,
-                cat,
-                scope,
-                str(it.get("company") or "")[:80],
-                str(it.get("ats_platform") or "")[:50],
-                it.get("updated_at"),
-            ),
-        )
-        upserted += 1
-    con.commit()
-    con.close()
-    return upserted
+    try:
+        upserted = 0
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        for it in items:
+            akey = str(it.get("answer_key") or "").strip()[:120]
+            nq = str(it.get("normalized_question") or "").strip()[:300]
+            ans = str(it.get("answer_value") or "").strip()[:1500]
+            if not akey or not nq or not ans or not it.get("confirmed", True):
+                continue
+            cat = str(it.get("category") or "UNKNOWN").upper()[:40]
+            scope = "company_specific" if cat in ("E_LEGAL_DECLARATIONS", "LEGAL_DECLARATION") else str(it.get("scope") or "universal")[:30]
+            upd_ts = str(it.get("updated_at") or now_str)[:40]
+            con.execute(
+                """INSERT INTO answer_memory (answer_key, normalized_question, canonical_field, answer_value, category, scope, company, ats_platform, confirmed, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                   ON CONFLICT(answer_key) DO UPDATE SET
+                     answer_value=excluded.answer_value,
+                     canonical_field=excluded.canonical_field,
+                     category=excluded.category,
+                     scope=excluded.scope,
+                     updated_at=excluded.updated_at""",
+                (
+                    akey,
+                    nq,
+                    str(it.get("canonical_field") or "")[:60],
+                    ans,
+                    cat,
+                    scope,
+                    str(it.get("company") or "")[:80],
+                    str(it.get("ats_platform") or "")[:50],
+                    upd_ts,
+                ),
+            )
+            upserted += 1
+        con.commit()
+        return upserted
+    finally:
+        con.close()
 
 
 def rescue_stranded_jobs():
     """Recover stale IN_PROGRESS jobs (>45m crash recovery) and move UNSUPPORTED_FORM/UNKNOWN/FAILED into APPLY_ON_SITE."""
     con = get_db()
+    try:
+        _rescue_stranded_jobs_body(con)
+    finally:
+        con.close()
+
+
+def _rescue_stranded_jobs_body(con):
     stale = con.execute(
         """UPDATE applications
            SET status='AWAITING_APPROVAL', updated_at=CURRENT_TIMESTAMP
@@ -645,9 +676,15 @@ def rescue_stranded_jobs():
 
 def export_extension_jobs():
     """Export enriched connected JSON index, 11-state email health, and global dedup registry for Chrome/Edge extension."""
-    import email_delivery
-
     con = get_db()
+    try:
+        _export_extension_jobs_body(con)
+    finally:
+        con.close()
+
+
+def _export_extension_jobs_body(con):
+    import email_delivery
     rows = con.execute(
         "SELECT job_id, company, title, url, description, score, status, draft_answers, created_at, updated_at, published_at, rationale FROM applications"
     ).fetchall()
@@ -741,7 +778,7 @@ def export_extension_jobs():
     last_run_at = ""
     try:
         rrow = con.execute(
-            "SELECT status, COALESCE(finished_at, started_at) AS run_ts FROM agent_runs ORDER BY id DESC LIMIT 1"
+            "SELECT status, COALESCE(finished_at, CAST(started_at AS TEXT)) AS run_ts FROM agent_runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
         if rrow:
             last_run_status = rrow["status"] or "UNKNOWN"
@@ -919,7 +956,7 @@ def export_extension_jobs():
             "next_run_interval_min": 15,
         },
     }
-    out_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, default=str), encoding="utf-8")
 
 
 if __name__ == "__main__":
@@ -989,7 +1026,7 @@ if __name__ == "__main__":
     def _kb_post():
         import knowledge
         knowledge.sync_knowledge_base(poll_gmail=False)
-        knowledge.generate_strategic_brief(con=get_db())
+        knowledge.generate_strategic_brief(con=run_con)
 
     _safe_step("knowledge_post", _kb_post)
 

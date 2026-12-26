@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import os
 import random
@@ -234,10 +235,12 @@ def update_sender_health(con, account: str, status: str, error_msg: str = "", ra
     if con is None or not account:
         return
     try:
+        cutoff_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
         sent_24h = con.execute(
             """SELECT COUNT(*) FROM cold_emails
-               WHERE (sent_at >= datetime('now', '-24 hours'))
-                  OR (followup_sent_at IS NOT NULL AND followup_sent_at >= datetime('now', '-24 hours'))"""
+               WHERE (sent_at >= ?)
+                  OR (followup_sent_at IS NOT NULL AND followup_sent_at >= ?)""",
+            (cutoff_24h, cutoff_24h),
         ).fetchone()[0]
     except Exception:
         sent_24h = 0
