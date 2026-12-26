@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import email
 from email.header import decode_header
 from email.utils import parseaddr
@@ -7,6 +8,7 @@ import os
 import re
 
 from db import get_db, record_event
+from datetime import datetime, timezone
 import email_delivery
 from job_utils import (
     analyze_skill_match,
@@ -767,7 +769,16 @@ def learn_from_gmail_inbox(con=None, max_messages: int = 40) -> dict[str, int]:
 
 def sync_knowledge_base(con=None, poll_gmail: bool = True) -> int:
     """Aggregate episodic outcomes across jobs, cold outreach, and Gmail feedback into company_knowledge."""
+    own_con = con is None
     con = con or get_db()
+    try:
+        return _sync_knowledge_base_body(con, poll_gmail=poll_gmail)
+    finally:
+        if own_con:
+            con.close()
+
+
+def _sync_knowledge_base_body(con, poll_gmail: bool = True) -> int:
     if poll_gmail:
         learn_from_gmail_inbox(con)
     else:
@@ -1080,13 +1091,21 @@ def decide_job_action(con, job_row, captcha_companies: set[str] | None = None) -
 
 def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> list[tuple]:
     """Reason over queued HR contacts using Company Knowledge, MX health, retry schedule & domain reliability."""
-    queued = con.execute(
+    now_utc_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    raw_queued = con.execute(
         """SELECT * FROM cold_emails
            WHERE status='QUEUED'
-             AND (next_retry_at IS NULL OR next_retry_at <= CURRENT_TIMESTAMP)
-             AND (gmail_retry_until IS NULL OR gmail_retry_until <= CURRENT_TIMESTAMP)
            ORDER BY COALESCE(retry_count, 0) ASC, id ASC"""
     ).fetchall()
+    queued = []
+    for r in raw_queued:
+        nr = r["next_retry_at"] if "next_retry_at" in r.keys() else None
+        gr = r["gmail_retry_until"] if "gmail_retry_until" in r.keys() else None
+        if nr and str(nr).replace("T", " ").rstrip("Z")[:19] > now_utc_str:
+            continue
+        if gr and str(gr).replace("T", " ").rstrip("Z")[:19] > now_utc_str:
+            continue
+        queued.append(r)
     if not queued:
         return []
 
@@ -1157,8 +1176,8 @@ def select_outreach_targets(con, max_per_run: int = 3, limit_pool: int = 25) -> 
                 )
                 continue
             if dh["cooldown_until"]:
-                in_cool = con.execute("SELECT 1 WHERE ? > CURRENT_TIMESTAMP", (dh["cooldown_until"],)).fetchone()
-                if in_cool:
+                cd_norm = str(dh["cooldown_until"]).replace("T", " ").rstrip("Z")[:19]
+                if cd_norm > now_utc_str:
                     continue
 
         if kb and kb["strategy"] == "AVOID_BOUNCE" and (dh and (dh["perm_bounce_count"] or 0) >= 2):

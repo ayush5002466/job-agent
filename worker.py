@@ -996,7 +996,7 @@ if __name__ == "__main__":
         stats = knowledge.learn_from_gmail_inbox(run_con)
         run_con.commit()
         replies_learned = int(stats.get("human_replies", 0) + stats.get("interviews", 0) + stats.get("assessments", 0))
-        learned = knowledge.sync_knowledge_base(poll_gmail=False)
+        learned = knowledge.sync_knowledge_base(con=run_con, poll_gmail=False)
         print(f"🧠 Synced Knowledge Base ({learned} companies profiled; Gmail replies={replies_learned}).")
 
     _safe_step("knowledge_pre", _kb_step)
@@ -1025,7 +1025,7 @@ if __name__ == "__main__":
 
     def _kb_post():
         import knowledge
-        knowledge.sync_knowledge_base(poll_gmail=False)
+        knowledge.sync_knowledge_base(con=run_con, poll_gmail=False)
         knowledge.generate_strategic_brief(con=run_con)
 
     _safe_step("knowledge_post", _kb_post)
