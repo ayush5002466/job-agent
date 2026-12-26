@@ -506,6 +506,7 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
             if any(k in q_lower for k in ("name", "email", "phone", "location", "country", "preferred", "pronoun")):
                 continue
 
+            links = profile.get("links") or {}
             if itype == "date":
                 val = "2028-06-01"
             elif "if located in the us" in q_lower or "if you are in the us" in q_lower:
@@ -513,11 +514,11 @@ async def fill_remaining_text_inputs(page, job: dict, profile: dict):
             elif len(q_text) > 95:
                 val = _ask_groq_text(q_text, job, profile)
             elif "linkedin" in q_lower:
-                val = (profile.get("links") or {}).get("portfolio", "https://github.com/ayush5002466")
+                val = links.get("linkedin", "https://www.linkedin.com/in/ayush-saraswat/")
             elif "github" in q_lower:
-                val = (profile.get("links") or {}).get("github", "https://github.com/ayush5002466")
+                val = links.get("github", "https://github.com/ayush5002466")
             elif "website" in q_lower or "portfolio" in q_lower:
-                val = (profile.get("links") or {}).get("portfolio", "https://github.com/ayush5002466")
+                val = links.get("portfolio", "https://my-portfolio-six-theta-yil8fepa0s.vercel.app/")
             elif "school" in q_lower or "university" in q_lower or "college" in q_lower:
                 val = "PSIT, AKTU"
             elif "graduat" in q_lower or "year" in q_lower:
@@ -682,7 +683,8 @@ async def submit_one(job):
     email = profile.get("email", "ayushsaraswat861@gmail.com")
     phone = profile.get("phone", "+919555171241")
     links = profile.get("links") or {}
-    github_url = links.get("github", "")
+    linkedin_url = links.get("linkedin", "https://www.linkedin.com/in/ayush-saraswat/")
+    github_url = links.get("github", "https://github.com/ayush5002466")
     portfolio_url = links.get("portfolio", "")
 
     con = get_db()
@@ -703,8 +705,29 @@ async def submit_one(job):
 
         try:
             await page.goto(job["url"], timeout=90000, wait_until="domcontentloaded")
+            try:
+                await page.wait_for_load_state("networkidle", timeout=8000)
+            except Exception:
+                pass
             await page.wait_for_timeout(2000)
             await _follow_outbound_apply(page, job["url"])
+
+            # Handle job-detail landing pages that require clicking "Apply" / "Apply now" / "I'm interested" before showing form
+            try:
+                has_direct_form = (await page.locator("input[type='file'], input[name='email'], input[id*='first_name']").count()) > 0
+                if not has_direct_form:
+                    for apply_txt in ("I'm interested", "Apply now", "Apply for this job", "Apply for this role", "Apply"):
+                        abtn = page.locator(f"a:has-text('{apply_txt}'), button:has-text('{apply_txt}')").first
+                        if await abtn.count() > 0 and await abtn.is_visible():
+                            href = await abtn.get_attribute("href")
+                            if href and not href.startswith("#") and not href.startswith("javascript"):
+                                await page.goto(urljoin(page.url, href), timeout=60000, wait_until="domcontentloaded")
+                            else:
+                                await abtn.click(timeout=5000)
+                            await page.wait_for_timeout(2500)
+                            break
+            except Exception:
+                pass
 
             # If a company careers page embeds Greenhouse in an iframe (e.g., Stripe), open the iframe URL directly.
             gh_iframe = page.locator("iframe[src*='greenhouse.io']").first
@@ -743,7 +766,7 @@ async def submit_one(job):
                     print("  🧹 Posting is closed/expired; marking REJECTED.")
                     update_status(con, job["job_id"], "REJECTED", rationale="Closed or expired on ATS board.")
                     return
-                agg_hosts = ("weworkremotely.com", "jobicy.com", "remotive.com", "arbeitnow.com", "himalayas.app", "smartrecruiters.com", "remoteok.com")
+                agg_hosts = ("weworkremotely.com", "jobicy.com", "remotive.com", "arbeitnow.com", "himalayas.app", "remoteok.com")
                 next_st = "APPLY_ON_SITE" if any(h in job["url"].lower() for h in agg_hosts) else "UNSUPPORTED_FORM"
                 print(f"  ⏭️ Page does not expose a supported application form ({next_st}).")
                 await page.screenshot(path=f"{shot_path}_unsupported.png", full_page=True)
@@ -761,6 +784,7 @@ async def submit_one(job):
                 await safe_fill_selector(page, "input[name='name']", full_name, "Full name")
                 await safe_fill_selector(page, "input[name='email']", email, "Email")
                 await safe_fill_selector(page, "input[name='phone']", phone, "Phone")
+                await safe_fill_selector(page, "input[name='urls[LinkedIn]']", linkedin_url, "LinkedIn")
                 await safe_fill_selector(page, "input[name='urls[GitHub]']", github_url, "GitHub")
                 await safe_fill_selector(page, "input[name='urls[Portfolio]']", portfolio_url, "Portfolio")
             elif is_ashby:
@@ -769,6 +793,7 @@ async def submit_one(job):
                 if not await safe_fill_selector(page, "input[name='_systemfield_email']", email, "Email"):
                     await safe_fill(page, "Email", email)
                 await safe_fill(page, "Phone", phone)
+                await safe_fill(page, "LinkedIn", linkedin_url)
                 await safe_fill(page, "GitHub", github_url)
                 await safe_fill(page, "Portfolio", portfolio_url)
                 await safe_fill(page, "Website", portfolio_url)
@@ -777,6 +802,7 @@ async def submit_one(job):
                 await safe_fill(page, "Last Name", last_name)
                 await safe_fill(page, "Email", email)
                 await safe_fill(page, "Phone", phone)
+                await safe_fill(page, "LinkedIn", linkedin_url)
                 await safe_fill(page, "Github", github_url)
                 await safe_fill(page, "Website", portfolio_url)
                 await safe_fill(page, "Other Website", portfolio_url)
@@ -920,30 +946,50 @@ async def submit_one(job):
             update_status(con, job["job_id"], next_status, attempt=attempt, screenshot_path=f"{shot_path}_error.png")
         finally:
             await browser.close()
+            try:
+                con.close()
+            except Exception:
+                pass
 
 
 async def main():
     con = get_db()
-    captcha_companies = {
-        r[0].strip().lower()
-        for r in con.execute(
-            """SELECT company FROM applications
-               WHERE status='NEEDS_MANUAL_CAPTCHA'
-               GROUP BY company
-               HAVING COUNT(*) >= 2"""
+    try:
+        captcha_companies = {
+            r[0].strip().lower()
+            for r in con.execute(
+                """SELECT company FROM applications
+                   WHERE status='NEEDS_MANUAL_CAPTCHA'
+                   GROUP BY company
+                   HAVING COUNT(*) >= 2"""
+            ).fetchall()
+            if r[0]
+        }
+        rows = con.execute(
+            """SELECT * FROM applications
+               WHERE status='AWAITING_APPROVAL'
+               ORDER BY CASE
+                   WHEN published_at IS NOT NULL AND published_at != '' THEN 0
+                   ELSE 1
+               END,
+               CASE company_priority
+                   WHEN 'P0' THEN 0
+                   WHEN 'P1' THEN 1
+                   WHEN 'P2' THEN 2
+                   WHEN 'P3' THEN 3
+                   ELSE 4
+               END,
+               CASE
+                   WHEN url LIKE '%jobs.ashbyhq.com%' THEN 0
+                   WHEN url LIKE '%greenhouse.io%' THEN 1
+                   WHEN url LIKE '%jobs.lever.co%' THEN 2
+                   WHEN url LIKE '%smartrecruiters.com%' THEN 3
+                   ELSE 4
+               END, attempt ASC, score DESC, id DESC"""
         ).fetchall()
-        if r[0]
-    }
-    rows = con.execute(
-        """SELECT * FROM applications
-           WHERE status='AWAITING_APPROVAL'
-           ORDER BY CASE
-               WHEN url LIKE '%jobs.ashbyhq.com%' THEN 0
-               WHEN url LIKE '%greenhouse.io%' THEN 1
-               WHEN url LIKE '%jobs.lever.co%' THEN 2
-               ELSE 3
-           END, attempt ASC, score DESC, id DESC"""
-    ).fetchall()
+    finally:
+        con.close()
+
     if not rows:
         print("No jobs in AWAITING_APPROVAL.")
         return
@@ -957,7 +1003,7 @@ async def main():
             continue
         seen_companies.add(company_key)
         batch.append(row)
-        if len(batch) >= 15:
+        if len(batch) >= 25:
             break
 
     if not batch:

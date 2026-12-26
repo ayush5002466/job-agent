@@ -231,25 +231,40 @@ def _load_json_file(path: Path, default):
     return default
 
 
+def _fetch_json_with_mirrors(primary_url: str, rel_path: str) -> object | None:
+    ts = int(datetime.now().timestamp())
+    candidates = [
+        f"{primary_url}?t={ts}",
+        f"https://cdn.jsdelivr.net/gh/{GITHUB_REPO}@{GITHUB_BRANCH}/{rel_path}?t={ts}",
+    ]
+    for u in candidates:
+        try:
+            resp = requests.get(u, timeout=8)
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception:
+            continue
+    return None
+
+
 @st.cache_data(ttl=30, show_spinner=False)
-def fetch_remote_overrides(url: str) -> dict[str, str]:
-    try:
-        resp = requests.get(f"{url}?t={int(datetime.now().timestamp())}", timeout=8)
-        if resp.status_code == 200 and isinstance(resp.json(), dict):
-            return {str(k): str(v) for k, v in resp.json().items() if v in ("SUBMITTED", "REJECTED")}
-    except Exception:
-        pass
+def fetch_remote_overrides(url: str) -> dict:
+    data = _fetch_json_with_mirrors(url, "data/manual_overrides.json")
+    if isinstance(data, dict):
+        return {
+            str(k): v
+            for k, v in data.items()
+            if (isinstance(v, str) and v in ("SUBMITTED", "REJECTED"))
+            or (isinstance(v, dict) and v.get("status"))
+        }
     return {}
 
 
 @st.cache_data(ttl=30, show_spinner=False)
 def fetch_remote_contacts(url: str) -> list[dict]:
-    try:
-        resp = requests.get(f"{url}?t={int(datetime.now().timestamp())}", timeout=8)
-        if resp.status_code == 200 and isinstance(resp.json(), list):
-            return [x for x in resp.json() if isinstance(x, dict)]
-    except Exception:
-        pass
+    data = _fetch_json_with_mirrors(url, "data/manual_cold_contacts.json")
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
     return []
 
 
@@ -1006,7 +1021,7 @@ try:
                 <div class="co-box">
                 <strong>24×7 Cold + 1-Week Follow-Up Engine</strong><br/>
                 <span style="color:#94a3b8;font-size:0.84rem;">
-                • Safety pace: <b>2 emails/run · 10/day</b> (+ 1 single 7-day follow-up)<br/>
+                • Safety pace: <b>3 emails/run · 12/day</b> (+ 1 single 7-day follow-up)<br/>
                 • MX verified + &lt;45d fresh threads + Warm Referral pitch when role is open<br/>
                 • Sent: <b>{cold_sent_count}</b> · Queued: <b>{cold_queued_count}</b> · 7d Follow-Ups: <b>{cold_followup_count}</b>
                 </span>
@@ -1014,6 +1029,39 @@ try:
                 """,
                 unsafe_allow_html=True,
             )
+
+            # High-ROI Conversion Coach: Top MNC targets needing a warm referral + high-frequency JD skills
+            no_ref_mncs = []
+            seen_nr = set()
+            extra_freq: dict[str, int] = {}
+            for r in all_actionable[:120]:
+                comp = fix_mojibake(r["company"] or "")
+                ck = _norm_comp(comp)
+                if job_cls_cache[r["job_id"]]["is_mnc"] and not cold_by_comp.get(ck) and ck not in seen_nr:
+                    seen_nr.add(ck)
+                    no_ref_mncs.append((comp, r["title"] or "", job_cls_cache[r["job_id"]]["priority_tier"]))
+                _, ex_k = analyze_skill_match(r["title"] or "", r["description"] or "", profile)
+                for sk in ex_k:
+                    extra_freq[sk] = extra_freq.get(sk, 0) + 1
+            if no_ref_mncs or extra_freq:
+                top_gaps = ", ".join(k for k, _ in sorted(extra_freq.items(), key=lambda x: x[1], reverse=True)[:4])
+                mnc_bullets = "".join(
+                    f"<li><b>[{html.escape(t)}] {html.escape(c)}</b> — {html.escape(rt[:42])}</li>"
+                    for c, rt, t in no_ref_mncs[:4]
+                )
+                st.markdown(
+                    f"""
+                    <div class="co-box">
+                    <strong>🎯 Daily Conversion Coach</strong>
+                    {f'<ul style="margin:6px 0 6px 18px;padding:0;font-size:0.82rem;color:#cbd5e1;">{mnc_bullets}</ul>' if mnc_bullets else ''}
+                    <span style="color:#94a3b8;font-size:0.80rem;">
+                    {f'⚡ Add Hiring Manager / Alumni referral for the MNCs above to boost reply rate.<br/>' if mnc_bullets else ''}
+                    {f'📌 Top adjacent JD skills to highlight: <b>{html.escape(top_gaps)}</b>' if top_gaps else ''}
+                    </span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
             st.link_button("📊 Open Live HR Contacts Google Sheet", GSHEET_URL, use_container_width=True)
             st.write("")
             st.markdown("**Recent Outreach Activity**")

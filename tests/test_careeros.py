@@ -61,10 +61,24 @@ class CareerOSTests(unittest.TestCase):
     def test_web_developer_and_expiry_rules(self):
         self.assertTrue(job_utils.is_relevant_title("Web Developer Intern"))
         self.assertTrue(job_utils.is_relevant_title("Java Backend Developer Intern"))
+        self.assertTrue(job_utils.is_relevant_title("Full Stack Software Engineer Intern (React / Java)"))
         self.assertFalse(job_utils.is_relevant_title("Senior Staff Software Engineer"))
+        self.assertFalse(job_utils.is_relevant_title("Senior UI/UX Product Designer"))
         self.assertEqual(job_utils.extract_job_age_days("[Posted: Today] Java"), 0)
         self.assertTrue(job_utils.is_job_expired("[Posted: 22 days ago] Role"))
         self.assertFalse(job_utils.is_job_expired("[Posted: Today] Role"))
+
+    def test_obfuscated_hr_email_extraction_and_nonblocking_domain_retry(self):
+        ems = cold_outreach._extract_emails_from_text("Reach founders at talent [at] acmecorp [dot] io or hr@example.com")
+        self.assertIn("talent@acmecorp.io", ems)
+        cold_outreach._ensure_tables(self.con)
+        cold_outreach._domain_resolves = lambda d, con=None: True
+        self.con.execute(
+            "INSERT INTO cold_emails (email, company, domain, status, delivery_status) VALUES ('bad@acmecorp.io', 'AcmeCorp', 'acmecorp.io', 'FAILED', 'PERMANENT_BOUNCE')"
+        )
+        self.con.commit()
+        added = cold_outreach._queue_contact(self.con, "talent@acmecorp.io", "AcmeCorp", "Backend Intern", "HN")
+        self.assertEqual(added, 1)
 
     def test_scoring_24h_strike_and_expiry(self):
         fresh = score._score_job_rules(

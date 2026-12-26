@@ -375,15 +375,18 @@ def discover_remotive(con) -> int:
         if r.status_code != 200:
             return 0
         for j in r.json().get("jobs", []):
+            pub_raw = str(j.get("publication_date") or "").strip()
+            prefix = f"[Posted: {pub_raw[:10]}] " if pub_raw else ""
             new += _insert_job(
                 con,
                 f"remotive_{j.get('id')}",
                 j.get("company_name", "Unknown"),
                 j.get("title", ""),
                 j.get("url", ""),
-                j.get("description", ""),
+                prefix + (j.get("description") or ""),
                 location=j.get("candidate_required_location", "Remote"),
                 is_remote=True,
+                published_at=pub_raw or None,
             )
     except Exception as e:
         print(f"Failed to fetch Remotive: {e}")
@@ -399,6 +402,11 @@ def discover_arbeitnow(con) -> int:
             return 0
         for j in r.json().get("data", []):
             desc = html.unescape(j.get("description", "") or "")
+            cts = j.get("created_at")
+            pub_str = None
+            if isinstance(cts, (int, float)) and cts > 0:
+                pub_str = datetime.fromtimestamp(cts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                desc = f"[Posted: {pub_str[:10]}] {desc}"
             new += _insert_job(
                 con,
                 f"arbeitnow_{j.get('slug')}",
@@ -408,6 +416,7 @@ def discover_arbeitnow(con) -> int:
                 desc,
                 location=j.get("location", ""),
                 is_remote=bool(j.get("remote")),
+                published_at=pub_str,
             )
     except Exception as e:
         print(f"Failed to fetch Arbeitnow: {e}")
@@ -427,15 +436,21 @@ def discover_himalayas(con) -> int:
                 continue
             locs = j.get("locationRestrictions") or []
             loc_str = ", ".join(locs) if locs else "Worldwide Remote"
+            pts = j.get("pubDate")
+            pub_str = None
+            if isinstance(pts, (int, float)) and pts > 0:
+                pub_str = datetime.fromtimestamp(pts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            prefix = f"[Posted: {pub_str[:10]}] " if pub_str else ""
             new += _insert_job(
                 con,
                 f"himalayas_{guid}",
                 j.get("companyName", "Unknown"),
                 j.get("title", ""),
                 j.get("applicationLink", ""),
-                j.get("description", ""),
+                prefix + (j.get("description") or ""),
                 location=loc_str,
                 is_remote=True,
+                published_at=pub_str,
             )
     except Exception as e:
         print(f"Failed to fetch Himalayas: {e}")
@@ -452,15 +467,21 @@ def discover_remoteok(con) -> int:
         for j in r.json():
             if not isinstance(j, dict) or "position" not in j:
                 continue
+            raw_dt = str(j.get("date") or "").strip()
+            pub_str = raw_dt[:19].replace("T", " ") if raw_dt else None
+            if not pub_str and isinstance(j.get("epoch"), (int, float)) and j["epoch"] > 0:
+                pub_str = datetime.fromtimestamp(j["epoch"], timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            prefix = f"[Posted: {pub_str[:10]}] " if pub_str else ""
             new += _insert_job(
                 con,
                 f"remoteok_{j.get('id', '')}",
                 j.get("company", "Unknown"),
                 j.get("position", ""),
                 j.get("apply_url") or j.get("url") or "",
-                j.get("description", ""),
+                prefix + (j.get("description") or ""),
                 location=j.get("location", "Remote"),
                 is_remote=True,
+                published_at=pub_str,
             )
     except Exception as e:
         print(f"Failed to fetch RemoteOK: {e}")
@@ -517,6 +538,7 @@ def discover_jobspy(con) -> int:
                     desc,
                     location=loc,
                     is_remote=bool(row.get("is_remote")) if row.get("is_remote") is not None else False,
+                    published_at=str(row.get("date_posted"))[:19] if row.get("date_posted") and str(row.get("date_posted")) != "nan" else None,
                 )
         except Exception as e:
             print(f"JobSpy ({q}) skipped: {e}")
@@ -662,15 +684,19 @@ def discover_jobicy(con) -> int:
         if r.status_code != 200:
             return 0
         for j in r.json().get("jobs", []):
+            pub_raw = str(j.get("pubDate") or "").strip()
+            pub_str = pub_raw[:19].replace("T", " ") if re.match(r"^\d{4}-\d{2}-\d{2}", pub_raw) else None
+            prefix = f"[Posted: {pub_str[:10]}] " if pub_str else ""
             new += _insert_job(
                 con,
                 f"jobicy_{j.get('id')}",
                 j.get("companyName", "Unknown"),
                 j.get("jobTitle", ""),
                 j.get("url", ""),
-                j.get("jobDescription") or j.get("jobExcerpt") or "",
+                prefix + (j.get("jobDescription") or j.get("jobExcerpt") or ""),
                 location=j.get("jobGeo", "Remote"),
                 is_remote=True,
+                published_at=pub_str,
             )
     except Exception as e:
         print(f"Failed to fetch Jobicy: {e}")

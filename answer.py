@@ -42,7 +42,7 @@ def draft_for_scored():
                WHEN url LIKE '%greenhouse.io%' THEN 1
                ELSE 2
            END, score DESC, id ASC
-           LIMIT 40"""
+           LIMIT 60"""
     ).fetchall()
     print(f"Found {len(jobs)} SCORED jobs to draft answers for.")
     if not jobs:

@@ -229,20 +229,20 @@ def _cleanup_ineligible_body(con):
         con.commit()
         print(f"🧹 Cleaned {removed} closed/unpaid/fake/foreign/duplicate jobs.")
 
-    # Move job-boards.greenhouse.io bots/timeouts (Canonical, Zscaler, Reddit, Twilio) out of UNSUPPORTED_FORM
-    # into NEEDS_MANUAL_CAPTCHA so the user can 1-click fill them via the browser extension.
-    gh_moved = con.execute(
+    # Re-queue recoverable non-CAPTCHA Greenhouse/Ashby/SmartRecruiters roles up to attempt 2 instead of prematurely parking in APPLY_ON_SITE
+    gh_retry = con.execute(
         """UPDATE applications
-           SET status='NEEDS_MANUAL_CAPTCHA',
-               rationale='Greenhouse Remix blocks headless CI; open URL in your browser and click the Job Agent icon.',
-               updated_at=CURRENT_TIMESTAMP
-           WHERE url LIKE '%job-boards.greenhouse.io%'
-             AND status='UNSUPPORTED_FORM'
-             AND COALESCE(score, 0) >= 60"""
+           SET status='AWAITING_APPROVAL', updated_at=CURRENT_TIMESTAMP
+           WHERE (
+               (url LIKE '%boards.greenhouse.io%' OR url LIKE '%job-boards.greenhouse.io%' OR url LIKE '%jobs.ashbyhq.com%' OR url LIKE '%jobs.smartrecruiters.com%')
+               AND status IN ('UNSUPPORTED_FORM', 'UNKNOWN')
+               AND COALESCE(attempt, 0) < 2
+               AND COALESCE(score, 0) >= 75
+           )"""
     )
-    if gh_moved.rowcount:
+    if gh_retry.rowcount:
         con.commit()
-        print(f"🛑 Moved {gh_moved.rowcount} headless-blocked Greenhouse jobs to NEEDS_MANUAL_CAPTCHA.")
+        print(f"🔁 Queued {gh_retry.rowcount} recoverable ATS jobs for upgraded headless auto-apply.")
 
     # One-time re-score of score=30 non-CAPTCHA target Ashby jobs with expanded stack keywords.
     ashby_rescore = con.execute(
@@ -408,7 +408,7 @@ def run_application_engine():
     finally:
         con.close()
     if pending_count:
-        print(f"\n🚀 Processing up to 15 of {pending_count} AWAITING_APPROVAL jobs...")
+        print(f"\n🚀 Processing up to 25 of {pending_count} AWAITING_APPROVAL jobs...")
         try:
             subprocess.run(["python3", "submit_universal.py"], timeout=1100)
         except Exception as e:
@@ -504,17 +504,19 @@ def sync_manual_overrides():
                 local_data = data
     except Exception:
         pass
-    try:
-        resp = requests.get(
-            "https://raw.githubusercontent.com/ayush5002466/job-agent/main/data/manual_overrides.json",
-            timeout=8,
-        )
-        if resp.status_code == 200:
-            remote = resp.json()
-            if isinstance(remote, dict):
-                remote_data = remote
-    except Exception:
-        pass
+    for ov_url in (
+        "https://raw.githubusercontent.com/ayush5002466/job-agent/main/data/manual_overrides.json",
+        "https://cdn.jsdelivr.net/gh/ayush5002466/job-agent@main/data/manual_overrides.json",
+    ):
+        try:
+            resp = requests.get(ov_url, timeout=8)
+            if resp.status_code == 200:
+                remote = resp.json()
+                if isinstance(remote, dict):
+                    remote_data = remote
+                    break
+        except Exception:
+            continue
     overrides = _merge_override_maps(local_data, remote_data)
     if not overrides:
         return
@@ -578,6 +580,7 @@ def sync_answer_memory():
     for src_loader in (
         lambda: json.loads(local_path.read_text(encoding="utf-8")) if local_path.exists() else [],
         lambda: requests.get("https://raw.githubusercontent.com/ayush5002466/job-agent/main/data/answer_memory.json", timeout=8).json(),
+        lambda: requests.get("https://cdn.jsdelivr.net/gh/ayush5002466/job-agent@main/data/answer_memory.json", timeout=8).json(),
     ):
         try:
             data = src_loader()
@@ -658,10 +661,9 @@ def _rescue_stranded_jobs_body(con):
         rationale = r["rationale"] or ""
         if not is_relevant_title(title):
             continue
-        if (
-            r["status"] == "UNKNOWN"
-            and company.lower() in ("stripe", "robinhood")
-            and "Submit unconfirmed" in rationale
+        elif (
+            r["status"] in ("UNKNOWN", "FAILED_SUBMIT")
+            and any(h in (r["url"] or "").lower() for h in ("boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.ashbyhq.com", "jobs.smartrecruiters.com"))
             and (r["attempt"] or 0) < 2
         ):
             update_status(con, r["job_id"], "AWAITING_APPROVAL")
