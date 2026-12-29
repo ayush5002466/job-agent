@@ -80,6 +80,22 @@ class CareerOSTests(unittest.TestCase):
         added = cold_outreach._queue_contact(self.con, "talent@acmecorp.io", "AcmeCorp", "Backend Intern", "HN")
         self.assertEqual(added, 1)
 
+        # Substring clinic / architecture / unpaid research firm domains must never pass
+        self.assertFalse(cold_outreach._is_relevant_cold_company("Theglasshouseclinic", "theglasshouseclinic.co.uk"))
+        self.assertFalse(cold_outreach._is_relevant_cold_company("Odonnell-Tuomey", "odonnell-tuomey.ie"))
+        self.assertFalse(cold_outreach._is_relevant_cold_company("Nevral Forensics", "nevrallab.com"))
+
+        # Contacts whose company/domain already has a response in gmail_responses must NOT receive 7d follow-ups
+        self.con.execute(
+            "INSERT INTO cold_emails (email, company, domain, status, sent_at, followup_count) VALUES ('team@repliedco.io', 'RepliedCo', 'repliedco.io', 'SENT', datetime('now', '-10 days'), 0)"
+        )
+        self.con.execute(
+            "INSERT INTO gmail_responses (msg_key, sender, company, category, status) VALUES ('m1', 'hr@repliedco.io', 'RepliedCo', 'AUTOMATED_REJECTION', 'NEW')"
+        )
+        self.con.commit()
+        due = cold_outreach._select_due_followups(self.con, limit=5)
+        self.assertFalse(any(r["domain"] == "repliedco.io" for r in due))
+
     def test_scoring_24h_strike_and_expiry(self):
         fresh = score._score_job_rules(
             "Web Developer Intern",

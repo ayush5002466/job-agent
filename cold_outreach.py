@@ -101,8 +101,8 @@ BLOCKED_EXACT_TOKENS = {"ir"}
 FREE_MAIL_DOMAINS = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "protonmail.com", "icloud.com"}
 REGIONAL_EMAIL_TOKENS = {"us", "uk", "eu", "emea", "germany", "fr", "ca", "anz", "latam", "jp"}
 NON_TECH_COMP_RE = re.compile(
-    r"\b(?:sotheby(?:['’]?s)?|st\.?\s*jude|hospital|clinic|medical|abhiloans|abhi\s+loans|altfunding|"
-    r"alternative\s+funding|curriculum\s+associates|mortgage|insurance|auction|real\s+estate|fiserv|n26|staffing)\b",
+    r"(?:sotheby(?:['’]?s)?|st\.?\s*jude|hospital|clinic|medical|dental|aesthetic|salon|architecture|tuomey|nevral|argilette|"
+    r"abhiloans|abhi\s+loans|altfunding|alternative\s+funding|curriculum\s+associates|mortgage|insurance|auction|real\s+estate|fiserv|\bn26\b|staffing)",
     re.I,
 )
 _MX_CACHE: dict[str, bool] = {}
@@ -1010,13 +1010,26 @@ def _select_due_followups(con, limit: int = 1) -> list:
         ).fetchall()
         if r[0]
     }
+    replied_domains: set[str] = set()
+    replied_companies: set[str] = set()
+    try:
+        for gr in con.execute("SELECT sender, company FROM gmail_responses").fetchall():
+            sd = (gr["sender"] or "").split("@")[-1].rstrip(">").strip().lower()
+            if sd:
+                replied_domains.add(sd)
+            rc = re.sub(r"[^a-z0-9]+", " ", (gr["company"] or "").lower()).strip()
+            if rc:
+                replied_companies.add(rc)
+    except Exception:
+        pass
 
     due = []
     for r in rows:
         em = (r["email"] or "").strip().lower()
         comp = (r["company"] or "").strip()
         dom = (r["domain"] or "").strip().lower()
-        if dom in bad_domains or comp.lower() in skip_companies:
+        comp_norm = re.sub(r"[^a-z0-9]+", " ", comp.lower()).strip()
+        if dom in bad_domains or dom in replied_domains or comp.lower() in skip_companies or comp_norm in replied_companies:
             continue
         if _is_opted_out(con, em, dom):
             continue

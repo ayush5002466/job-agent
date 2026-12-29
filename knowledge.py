@@ -103,6 +103,7 @@ REJECTION_RE = re.compile(
     r"(?:unfortunately|not\s+(?:be\s+)?moving\s+forward|decided\s+not\s+to\s+proceed|other\s+candidates|unable\s+to\s+offer|"
     r"position\s+(?:has\s+been\s+filled|is\s+no\s+longer\s+open)|regret\s+to\s+inform|"
     r"not\s+(?:currently\s+)?(?:opening|hiring|offering)\s+(?:any\s+)?(?:employed\s+)?(?:roles|positions|internships)|"
+    r"not\s+(?:a\s+)?paid\s+(?:position|role|internship)|unpaid\s+(?:position|role|collaboration)|research\s+partner\s+program|"
     r"cannot\s+offer\s+you\s+(?:a\s+)?(?:position|role|internship)|no\s+longer\s+accepting\s+applications)",
     re.I,
 )
@@ -472,8 +473,20 @@ def _extract_sender_domain(sender_em: str) -> str:
     return dom
 
 
+NON_RECRUITING_MAIL_DOMAINS = frozenset({
+    "linkedin.com", "e.linkedin.com", "facebookmail.com", "x.com", "twitter.com",
+    "medium.com", "substack.com", "quora.com", "youtube.com", "zebpay.com",
+    "amazon.in", "flipkart.com", "swiggy.in", "zomato.com", "paytm.com",
+    "accounts.google.com", "google.com", "github.com", "coursera.org", "udemy.com",
+    "nvidianews.nvidia.com", "nvidia.com",
+})
+
+
 def _match_company_from_message(sender_decoded: str, sender_em: str, subj: str, known_domains: dict, app_companies: dict) -> tuple[str | None, str]:
     sender_dom = sender_em.split("@", 1)[1].lower() if "@" in sender_em else ""
+    if sender_dom in NON_RECRUITING_MAIL_DOMAINS:
+        # Never treat social notifications, newsletters, or personal app alerts as tracked company responses
+        return None, sender_dom
     if sender_dom and sender_dom not in FREE_WEBMAIL_DOMAINS:
         if sender_dom in known_domains:
             return known_domains[sender_dom][1], sender_dom
@@ -497,8 +510,6 @@ def _match_company_from_message(sender_decoded: str, sender_em: str, subj: str, 
                 best_len = len(ckey)
     if best_comp:
         return best_comp, sender_dom
-    if sender_dom and sender_dom not in FREE_WEBMAIL_DOMAINS:
-        return sender_dom.split(".")[0].title(), sender_dom
     return None, sender_dom
 
 

@@ -337,6 +337,30 @@ class GmailIntelligenceRegressionTests(unittest.TestCase):
             "HUMAN_RESPONSE_REQUIRING_REVIEW",
         )
 
+    def test_5_unpaid_clarification_is_rejection_and_social_newsletters_ignored(self):
+        # Unpaid Research Partner Program clarification starting with "Thank you for applying" -> AUTOMATED_REJECTION
+        self.assertEqual(
+            knowledge._classify_gmail_message(
+                "NEVRAL NEVRAL <abel@nevrallab.com>",
+                "Re: Software / Backend Engineering Intern",
+                "Thank you for applying. One clarification about the program: it is not a paid position. Under the Research Partner Program...",
+            ),
+            "AUTOMATED_REJECTION",
+        )
+        # Unrelated social notifications, fintech privacy alerts & newsletters must NOT match tracked companies
+        self.assertEqual(
+            knowledge._match_company_from_message("LinkedIn", "notifications@linkedin.com", "Aryan reacted to this post", {}, {})[0],
+            None,
+        )
+        self.assertEqual(
+            knowledge._match_company_from_message("ZebPay", "no-reply@zebpay.com", "Update to ZebPay Privacy Policy", {}, {})[0],
+            None,
+        )
+        self.assertEqual(
+            knowledge._match_company_from_message("Nvidia", "news@nvidianews.nvidia.com", "Your December AI news: GTC 2027", {}, {})[0],
+            None,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
